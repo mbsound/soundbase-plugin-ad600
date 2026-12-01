@@ -383,6 +383,9 @@ class Ad600Adapter {
         rbwHz: [...RESOLUTIONS_HZ],
         minStepHz: RESOLUTIONS_HZ[0],
         maxStepHz: RESOLUTIONS_HZ[RESOLUTIONS_HZ.length - 1],
+        // the points follow from the range and the resolution: SoundBase
+        // offers no point-count control for this device
+        autoPointCount: true,
         controls: CONTROLS.map((field) => ({ ...field })),
       },
       identity: {
@@ -398,9 +401,12 @@ class Ad600Adapter {
    *
    * The AD600 has a range and a resolution and nothing else, and the point
    * count follows from those two. `cfg.rbwHz` sets the resolution when it is
-   * there; without it the point count asked for picks the nearest resolution,
-   * and without either the resolution follows the range (scan-plan.js). The start and stop stay
-   * as they were when absent.
+   * there; without it the resolution follows the range (scan-plan.js). A
+   * point count or a step size in the request is not read: the device has no
+   * such settings, the capabilities say so (`autoPointCount`), and a count
+   * picked by hand is the setting most often picked wrong. The echo reports
+   * the count the scan really has. The start and stop stay as they were when
+   * absent.
    *
    * `cfg.controls` carries the antenna tick boxes and the bias switches, and
    * only the ones that changed: the rest stay as they were. Unticking every
@@ -417,8 +423,6 @@ class Ad600Adapter {
       startHz: isNum(cfg.startHz) ? cfg.startHz : this.request.startHz,
       stopHz: isNum(cfg.stopHz) ? cfg.stopHz : this.request.stopHz,
       rbwHz: isNum(cfg.rbwHz) ? cfg.rbwHz : undefined,
-      pointCount: isNum(cfg.pointCount) ? cfg.pointCount : undefined,
-      stepHz: isNum(cfg.stepHz) ? cfg.stepHz : undefined,
       curves: ANTENNAS.map((_, i) => i + 1).filter(
         (curve) => this.controls[antennaId(ANTENNAS[curve - 1])]
       ),
