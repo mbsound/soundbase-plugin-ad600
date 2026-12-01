@@ -43,6 +43,7 @@ import {
   EngineRun,
   EngineUnavailableError,
   FAKE_ENGINE,
+  NODE_ENGINE,
   resolveEngine,
   sessionCid,
 } from '../driver/engine-process.js';
@@ -749,12 +750,29 @@ test('an engine that cannot be found says what to do about it', async () => {
       /does not exist/.test(err.message)
   );
   await assert.rejects(
-    resolveEngine({ pythonPath: process.execPath }, {}),
+    resolveEngine({ engine: 'python', pythonPath: process.execPath }, {}),
     (err) =>
       err instanceof EngineUnavailableError && /Python 3/.test(err.message)
   );
   const mock = await resolveEngine({}, { SB_AD600_MOCK: '1' });
   assert.deepEqual(mock.args, [FAKE_ENGINE]);
+});
+
+test('the engine that runs needs nothing but the Node the plugin is running under', async () => {
+  // no PATH, no Python, a Python path that is not one: none of it is looked at
+  const engine = await resolveEngine({ pythonPath: '/nowhere/python3' }, {});
+  assert.equal(engine.command, process.execPath);
+  assert.deepEqual(engine.args, [NODE_ENGINE]);
+  // the Python engine is still there for the asking, and needs a Python
+  for (const [config, env] of [
+    [{ engine: 'python', pythonPath: process.execPath }, {}],
+    [{ pythonPath: process.execPath }, { SB_AD600_ENGINE_KIND: 'python' }],
+  ])
+    await assert.rejects(
+      resolveEngine(config, env),
+      (err) =>
+        err instanceof EngineUnavailableError && /Python 3/.test(err.message)
+    );
 });
 
 // ---------------------------------------------------------------------------
@@ -963,7 +981,10 @@ test('a burst of retunes costs the device one new session, on the last of them',
 test('the bundled Python engine boots, joins the address it is given, and quits cleanly', async (t) => {
   let engine;
   try {
-    engine = await resolveEngine({}, { PATH: process.env.PATH });
+    engine = await resolveEngine(
+      { engine: 'python' },
+      { PATH: process.env.PATH }
+    );
   } catch (err) {
     t.skip(`NOT RUN — the real engine was not exercised: ${err.message}`);
     return;

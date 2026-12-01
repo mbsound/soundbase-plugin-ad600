@@ -36,10 +36,21 @@ The device is a Shure AD600 Axient Digital Spectrum Manager, reached over the
 network. `README.md` is the user-facing description; these are the things that
 are not obvious from the code and are expensive to get wrong.
 
-- **The protocol lives in a Python child process**, `driver/engine/`, vendored
-  unmodified from another project. Do not edit the two vendored files;
-  `driver/engine/README.md` says which they are, where they came from and
-  what they do on the wire. `driver/protocol.md` is the contract with it.
+- **The protocol lives in a child process, and there are two of it.**
+  `driver/node-engine/` is the one that runs. It is a port of
+  `driver/engine/`, Python vendored unmodified from another project and
+  validated on hardware by its authors, which stays as a fallback
+  (`engine: python` in the plugin's settings). Do not edit the two vendored
+  Python files; `driver/engine/README.md` says which they are, where they
+  came from and what they do on the wire. `driver/protocol.md` is the
+  contract both honour.
+- **The Node engine must keep sending what the Python engine sends.** Nobody
+  here can check it on an AD600, so `__tests__/node-engine.test.js` checks it
+  against the Python instead: pure functions against recorded outputs, whole
+  sessions against a record of the Python engine's packets. A change to
+  `driver/node-engine/` that makes those fail is a change in what goes to the
+  device; do not re-record the fixtures to make it pass unless the Python
+  changed too.
 - **An AD600 scans for one controller.** A refused scan claim is never
   retried: `driver/ad600-scanner.js` waits for the device to be power-cycled.
   Do not add a retry loop there, and do not turn that wait into `onFatal` — a

@@ -4,27 +4,29 @@ A SoundBase plugin that turns a Shure **AD600 Axient Digital Spectrum Manager**
 into a live spectrum analyzer: its scan becomes the trace on the plot, one
 curve per antenna, with no Wireless Workbench in between.
 
-> **Status: this plugin has not yet been run against a real AD600.** The scan
-> engine it runs has been — its authors verified it on hardware — and the
-> rules this plugin applies to what the engine reports (how many points a scan
-> has, how they arrive, how long a session takes to start) are theirs,
-> measured on a device. The code that applies them is tested against a fake
-> device and a stand-in engine built to behave the same way.
+> **Status: this plugin has not yet been run against a real AD600.** The
+> Python scan engine it was built around has been — its authors verified it
+> on hardware — and the rules this plugin applies to what an engine reports
+> (how many points a scan has, how they arrive, how long a session takes to
+> start) are theirs, measured on a device. The engine that now runs by
+> default is a port of that one to Node, which sends a pretend AD600 exactly
+> what the Python engine sends it, packet for packet, and has not met a real
+> one. The Python engine is still included, one setting away.
 > [Bringing it up on hardware](#bringing-it-up-on-hardware) lists what to
 > check first.
 
 ## Before you start
 
-- **macOS or Windows 10/11 (64-bit), with Python 3.8 or newer.** The scan
-  engine is Python. On a Mac the plugin finds a Homebrew, python.org or Xcode
-  command-line-tools Python by itself (`xcode-select --install` provides
-  one). On Windows it finds python.org's Python through the `py` launcher,
-  `PATH` or python.org's install folders. Otherwise set **Python 3 path** in
-  the plugin's settings.
-- **On Windows, Python allowed through Windows Defender Firewall on private
-  networks**, and the network the AD600 is on set to **Private**. The engine
-  receives the scan on UDP port 64198 and advertises on 8427; a blocked
-  Python never sees the scan.
+- **macOS or Windows 10/11 (64-bit). Nothing else to install.** The scan
+  engine is part of the plugin and runs under the same Node the plugin does.
+  (Python is needed only if **Scan engine** in the plugin's settings is
+  switched to the previous, Python engine; see
+  [If the built-in engine misbehaves](#if-the-built-in-engine-misbehaves).)
+- **On Windows, SoundBase allowed through Windows Defender Firewall on
+  private networks**, and the network the AD600 is on set to **Private**. The
+  engine receives the scan on UDP port 64198 and advertises on 8427; if
+  Windows asks whether to allow it, allow it, because a blocked engine never
+  sees the scan.
 - **The AD600 on the same subnet as this computer**, on a show network or
   cabled straight to it. Discovery and the scan both rely on traffic that does
   not cross a router.
@@ -88,14 +90,38 @@ Things that are different from other analyzers:
   length; when it runs out the plugin starts another, and the trace pauses
   while it does. `SB_AD600_SESSION_SECS` changes the length.
 
+## If the built-in engine misbehaves
+
+The built-in engine is new. It was made by porting the Python engine line by
+line and checking that the two send a pretend AD600 the same packets, but a
+pretend AD600 is not a real one. If a real one will not start scanning, or
+the trace stops, or looks wrong:
+
+1. In the plugin's settings, set **Scan engine** to **Python (previous
+   engine)**. That needs Python 3.8 or newer: on a Mac, Homebrew's,
+   python.org's or the Xcode command-line tools' (`xcode-select --install`)
+   is found by itself; on Windows, python.org's is found through the `py`
+   launcher, `PATH` or its install folders. Otherwise give its location in
+   **Python 3 path**.
+2. Stop the scan and start it again.
+3. Whether or not that cures it, please report it, with the plugin log from
+   both. A difference between the two engines on real hardware is exactly
+   what the tests here cannot find.
+
 ## Bringing it up on hardware
 
 In rough order of how much each matters:
 
-1. **Does it stream at all.** Quit Wireless Workbench, then `npm start` and
-   drive it with `curl`, or load it into SoundBase Desktop
-   (`docs/running-in-soundbase.md`). The plugin log shows the engine's
-   milestones: `JOINED`, `OWNERSHIP CLAIMED`, `SCAN-READY`.
+1. **Does it stream at all, with the built-in engine.** Quit Wireless
+   Workbench, then `npm start` and drive it with `curl`, or load it into
+   SoundBase Desktop (`docs/running-in-soundbase.md`). The plugin log shows
+   the engine's milestones: `JOINED`, `OWNERSHIP CLAIMED`, `SCAN-READY`. If
+   it does not, try the Python engine (above) on the same unit straight
+   away: that says whether the fault is the port or something else.
+   Things worth comparing between the two once both stream: how long the
+   first trace takes, and the `done — decoded N DMP blocks; M undecryptable`
+   line each prints when it stops, since a port that decodes fewer of the
+   device's packets would show there first.
 2. **Does SoundBase wait for it.** The plugin tells the host to expect ten
    seconds between traces (`resolved.sweepTimeMs`) so that the 20–30 second
    start is not taken for a stall. That figure is a placeholder for patience,
@@ -151,9 +177,12 @@ driver/
   ad600-scanner.js          keeping a scan session alive; when to stop trying
   engine-process.js         the engine as a child process that can be killed
   sweep-assembler.js        scan tiles -> complete sweeps
-  engine/                   the scan engine itself (Python, vendored unmodified)
+  device-state.js           what the device reports about itself meanwhile
+  node-engine/              the scan engine that runs: the session, in Node
+  engine/                   the Python engine it was ported from, as a fallback
   fake-engine.js            a stand-in engine: same contract, no network
   fake-ad600.js             a fake unit that advertises on loopback
+  fake-ad600-device.js      a pretend unit that speaks the session protocol
   protocol.md               the contract between the driver and the engine
 ```
 
@@ -163,16 +192,27 @@ responsive whatever the session is doing, and can always end it. Ending it
 *cleanly* is what matters for this device, so the engine is asked to leave
 before it is signalled, and it exits by itself if the plugin dies.
 
-**Scan engine override** runs a different engine in place of the bundled one:
-the bridge app's `ad600_console.py`, or a compiled `ad600_engine_bin`, which
-needs no Python. Neither is shipped here.
+**Scan engine** chooses between the two engines that ship: the built-in one
+(`driver/node-engine/`) and the Python one it was ported from
+(`driver/engine/`). **Scan engine override** runs some other engine in place
+of both: the bridge app's `ad600_console.py`, or a compiled
+`ad600_engine_bin`. Neither of those is shipped here.
+
+`npm test` holds the built-in engine to the Python one in two ways
+(`__tests__/node-engine.test.js`): every pure function against outputs the
+Python functions produced, and whole sessions against a record of what the
+Python engine sent the pretend device. Where there is a Python to run, the
+test also checks that the record is still what the Python engine sends.
+`scripts/engine-vectors.py` and `scripts/engine-session.mjs` write the two
+fixtures.
 
 Environment variables, all optional:
 
 | | |
 |---|---|
 | `SB_AD600_MOCK=1` | No network: one pretend unit, served by `driver/fake-engine.js`. |
-| `SB_AD600_PYTHON` | The Python 3 to run the engine under. |
+| `SB_AD600_ENGINE_KIND=python` | Run the Python engine instead of the built-in one. |
+| `SB_AD600_PYTHON` | The Python 3 to run the Python engine under. |
 | `SB_AD600_ENGINE` | An engine to run instead of the bundled one. |
 | `SB_AD600_ENGINE_LOG` | A file for the engine's full log. Off by default. |
 | `SB_AD600_SESSION_SECS` | Length of one engine session. Default 3600. |
@@ -183,12 +223,14 @@ The guide set the plugin template ships is in [docs/](docs/README.md), and
 
 ## Known limits
 
-- **Windows has not yet scanned a real AD600.** On a Windows PC the
-  plugin installs, finds Python, and the bundled engine boots and joins a
-  loopback stand-in (the real-engine test); a scan of real hardware from
-  Windows is still to be done. See [Windows](#windows) for what differs.
-- **Python is a prerequisite, not bundled.** A frozen runtime under `runtime/`
-  is the way to remove that, and is not built yet.
+- **The built-in engine has not yet scanned a real AD600**, on either
+  platform. What it has done is match the Python engine against a pretend
+  one; see [If the built-in engine misbehaves](#if-the-built-in-engine-misbehaves).
+- **Windows has not yet scanned a real AD600** with either engine. See
+  [Windows](#windows) for what differs.
+- **The built-in engine does one thing.** It is the Python engine as this
+  plugin ran it. The Python's many other modes, tried on the way to that
+  one, are not ported.
 - **One controller.** This plugin and Wireless Workbench cannot scan the same
   AD600 at the same time, and that is the device's rule, not the plugin's.
 - **470–1000 MHz, 50–900 kHz.** What the engine covers and has been validated
@@ -208,6 +250,11 @@ The guide set the plugin template ships is in [docs/](docs/README.md), and
 
 ## Where the engine came from
 
+`driver/node-engine/` is a port to Node of `driver/engine/`, made for this
+plugin so that it needs no Python, and everything said of the one below is
+true of the other: same protocol, same key derivation, same embedded
+commands, same announcement of itself as Wireless Workbench.
+
 `driver/engine/` is an independently written implementation of the AD600's ACN
 (ANSI E1.17) session and scan protocol, developed by reverse engineering for
 interoperability with hardware its users own. It is copied unmodified from
@@ -224,9 +271,11 @@ trademarks of their owner, used here only to say what the plugin works with.
 ## Windows
 
 What Windows needs that macOS does not, all of it in the driver and the
-launcher — the two vendored engine files are untouched:
+launchers — the two vendored engine files are untouched. The built-in engine
+needs the least of it: it is stopped by `quit` in its command file or by its
+stdin closing, which work the same everywhere.
 
-- **Finding Python** (`driver/engine-process.js`): tries `py`, `python`,
+- **Finding Python**, for the Python engine (`driver/engine-process.js`): tries `py`, `python`,
   `python3`, then `%LOCALAPPDATA%\Programs\Python\Python3*` and
   `%ProgramFiles%\Python3*`, newest first. It then runs the real
   `python.exe` the candidate reports (`sys.executable`), not the `py` or
@@ -243,7 +292,7 @@ launcher — the two vendored engine files are untouched:
   object that Windows kills when the plugin exits. The engine is started
   `detached` on Windows to stay out of it, so it still leaves cleanly. On
   exit the plugin writes `quit` rather than killing it.
-- **No console windows**: every Python process is started with
+- **No console windows**: every engine process is started with
   `windowsHide`.
 - **Packing**: `npm run pack:release` uses Windows' own `tar.exe` for the zip,
   since Windows has no `zip`/`unzip`.

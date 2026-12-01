@@ -1,10 +1,15 @@
 # The contract between the driver and the scan engine
 
 The driver does not speak to the AD600. It runs an engine that does, and the
-two agree on the following. The bundled Python engine (`engine/`), the earlier
-bridge-app engine it descends from, a compiled build of either, and the
-stand-in used in tests (`fake-engine.js`) all honour it, which is what lets
-any of them be swapped for another.
+two agree on the following. The built-in engine (`node-engine/`), the Python
+engine it was ported from (`engine/`), the earlier bridge-app engine that one
+descends from, a compiled build of either of those, and the stand-in used in
+tests (`fake-engine.js`) all honour it, which is what lets any of them be
+swapped for another.
+
+The built-in engine reads the identity and scan variables below and the
+waits it shares with the Python (`AD600_PRIME_SETTLE` and the like, in
+seconds). It ignores the recipe flags: it is the recipe.
 
 ## Starting it
 

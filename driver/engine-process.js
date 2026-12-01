@@ -1,8 +1,10 @@
 // One run of the scan engine, as a child process this plugin can always kill.
 //
-// The engine (driver/engine/, Python) is what speaks the AD600's protocol:
-// SLP advert, SDT join, session keys, the scan-ownership claim, the arm, and
-// the decode of the scan stream. It is run exactly as its authors ran it —
+// The engine is what speaks the AD600's protocol: SLP advert, SDT join,
+// session keys, the scan-ownership claim, the arm, and the decode of the scan
+// stream. There are two that do the same thing: driver/node-engine/, which is
+// the one that runs, and driver/engine/, the Python it was ported from, kept
+// as a fallback. Either is run the way the Python's authors ran theirs —
 //
 //   <engine> <run-for-seconds> <command-file> <log-file>
 //
@@ -42,6 +44,10 @@ import { ALL_CURVES_MASK, DEFAULT_BANDWIDTH_KHZ } from './device-state.js';
 
 const ENGINE_DIR = fileURLToPath(new URL('./engine/', import.meta.url));
 const LAUNCHER = join(ENGINE_DIR, 'run_console.py');
+/** the engine that is run unless another is asked for: no Python needed */
+export const NODE_ENGINE = fileURLToPath(
+  new URL('./node-engine/main.js', import.meta.url)
+);
 export const FAKE_ENGINE = fileURLToPath(
   new URL('./fake-engine.js', import.meta.url)
 );
@@ -205,9 +211,12 @@ async function resolvePython(explicit, env) {
 
 /**
  * How to start the engine on this machine: an explicit override first, then
- * the bundled Python engine under whichever Python 3 can be found.
+ * the built-in Node engine, which runs under the Node this plugin is already
+ * running under. The Python engine it was ported from is still here, and is
+ * run instead when the plugin's settings (or `SB_AD600_ENGINE_KIND=python`)
+ * ask for it, under whichever Python 3 can be found.
  *
- * @param {{ enginePath?: string, pythonPath?: string }} [pluginConfig]
+ * @param {{ engine?: string, enginePath?: string, pythonPath?: string }} [pluginConfig]
  * @returns {Promise<{ command: string, args: string[], label: string }>}
  */
 export async function resolveEngine(pluginConfig = {}, env = process.env) {
@@ -235,11 +244,19 @@ export async function resolveEngine(pluginConfig = {}, env = process.env) {
     return { command: override, args: [], label: override };
   }
 
+  const kind = text(pluginConfig.engine) ?? text(env.SB_AD600_ENGINE_KIND);
+  if (kind !== 'python') {
+    return {
+      command: process.execPath,
+      args: [NODE_ENGINE],
+      label: 'built-in engine',
+    };
+  }
   const python = await resolvePython(pythonPath, env);
   return {
     command: python,
     args: ['-u', LAUNCHER],
-    label: `${python} (bundled engine)`,
+    label: `${python} (Python engine)`,
   };
 }
 

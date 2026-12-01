@@ -59,16 +59,27 @@
   ],
   "pluginConfigFields": [
     {
+      "id": "engine",
+      "type": "dropdown",
+      "label": "Scan engine",
+      "default": "node",
+      "choices": [
+        { "id": "node", "label": "Built-in" },
+        { "id": "python", "label": "Python (previous engine)" }
+      ],
+      "help": "The program that talks to the AD600. Built-in needs nothing installed. Python is the engine this plugin used before, kept in case the built-in one misbehaves with a particular AD600: it needs Python 3.8 or newer on this computer. If you find you need it, please report what the built-in engine did."
+    },
+    {
       "id": "pythonPath",
       "type": "textinput",
       "label": "Python 3 path",
-      "help": "The scan engine runs under Python 3.8 or newer. Leave this empty to use the one found on this computer; set it to the full path of a `python3` (macOS) or `python.exe` (Windows) to use that one instead."
+      "help": "Only used when Scan engine is set to Python. Leave this empty to use the Python found on this computer; set it to the full path of a `python3` (macOS) or `python.exe` (Windows) to use that one instead."
     },
     {
       "id": "enginePath",
       "type": "textinput",
       "label": "Scan engine override",
-      "help": "Leave this empty to use the engine that ships with the plugin. Set it to the full path of a compiled `ad600_engine_bin` (macOS) or `ad600_engine.exe` (Windows) to run that instead, which needs no Python."
+      "help": "Leave this empty. Set it to the full path of another engine program to run that instead of either of the two that ship with the plugin."
     }
   ],
   "deviceConfigFields": [
