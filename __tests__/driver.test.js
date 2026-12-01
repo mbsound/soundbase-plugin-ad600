@@ -1005,11 +1005,11 @@ test('the bundled Python engine boots, joins the address it is given, and quits 
     what: `the engine's scan set-up lines (its output:\n${run.recentOutput()})`,
   });
   const output = run.recentOutput();
-  // the launcher took the two FTP-service writes out of the scan set-up
-  assert.match(
-    output,
-    /FTP service left alone: 2 set-up command\(s\) that switch it not sent/
-  );
+  // only the blocks that configure and start the scan are held for the arm:
+  // the tail of the command list after the scan start, which ends with two
+  // writes to the device's FTP service switch, is not sent
+  assert.match(output, /persist 39 fan-out wrappers/);
+  assert.match(output, /hold 3 arm wrappers/);
   const ours = /our CID=([0-9a-f]{32})/.exec(output)?.[1];
   assert.ok(ours, `the engine did not say who it is:\n${output}`);
   assert.ok(join.includes(Buffer.from(ours, 'hex')), 'from our component id');

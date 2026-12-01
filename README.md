@@ -118,16 +118,11 @@ In rough order of how much each matters:
    SCAN_RESOLUTION_BW → 200 kHz`. What to look for is whether scan data
    still arrives on the same grid, and whether levels and carrier widths
    change the way a wider filter should make them.
-7. **The scan still starts without the FTP writes.** The bundled engine no
-   longer switches the AD600's FTP service on and off as it starts a scan
-   (see `driver/engine/README.md`). If a unit will not start scanning, try
-   `AD600_KEEP_FTP_TOGGLE=1` in the plugin's environment before anything
-   else, and report it.
-8. **What the device says about itself.** The log line `AD600: name …,
+7. **What the device says about itself.** The log line `AD600: name …,
    firmware …, … °C, bias …, antenna mode …` is decoded from the device's
    property map and has never been compared with a real unit's front panel.
    Check it against one, the firmware version and temperature above all.
-9. **Frequencies outside 470–1000 MHz.** The hardware covers 174 MHz–2 GHz,
+8. **Frequencies outside 470–1000 MHz.** The hardware covers 174 MHz–2 GHz,
    and the web app this engine comes from offers presets across all of it, but
    the engine subscribes to scan data for 470–1000 MHz only and every scan its
    notes record a check of lies inside that. Widening it means finding out

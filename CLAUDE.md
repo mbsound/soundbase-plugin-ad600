@@ -59,9 +59,6 @@ are not obvious from the code and are expensive to get wrong.
   file, default to "leave as set", and are asked for once per session: do not
   make a saved project push bias on to whatever AD600 it is opened against,
   and do not re-send a switch the device has moved back.
-- **`run_console.py` filters the engine's command list, in memory.** It drops
-  the two writes to the FTP service switch. That is the place for any other
-  change to what the engine sends: the two vendored files stay as they are.
 - **The plugin only knows the device while a scan runs.** There is no session
   outside a sweep, so faults, bias state and device details come from what
   the engine prints during one (`driver/device-state.js`), and a value is
