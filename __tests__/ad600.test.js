@@ -294,22 +294,43 @@ test('a request carrying only the range leaves the resolution in force', async (
 });
 
 // The AD600 has no point count of its own: it delivers a point every
-// resolution step. A requested count therefore picks the nearest resolution
-// and the echo says how many points that really is.
-test('without an RBW, the point count asked for picks the nearest resolution', async () => {
-  const applied = await configure({
+// resolution step. So the count is never the user's to set. The capabilities
+// say so, which takes the control away in SoundBase, and a count that arrives
+// anyway changes nothing: the echo says how many points the scan really has.
+test("the point count is the analyzer's: one that is asked for is not used", async () => {
+  assert.equal((await listed()).capabilities.autoPointCount, true);
+  const auto = await configure({
     startHz: START_HZ,
     stopHz: STOP_HZ,
     rbwHz: null,
-    pointCount: 401,
   });
-  assert.equal(applied.status, 200);
-  // 146 MHz in 401 points is 364 kHz each, and the nearest the device has is 375
-  assert.equal(applied.body.stepHz, 375_000);
-  assert.equal(applied.body.pointCount, 389);
+  // 146 MHz on Auto is 250 kHz, 584 points
+  assert.equal(auto.body.stepHz, 250_000);
+  assert.equal(auto.body.pointCount, 584);
   // nobody asked for an RBW, so it is reported as resolved, not as requested
-  assert.equal(applied.body.rbwHz, undefined);
-  assert.equal(applied.body.resolved.rbwHz, 375_000);
+  assert.equal(auto.body.rbwHz, undefined);
+  assert.equal(auto.body.resolved.rbwHz, 250_000);
+
+  for (const ignored of [{ pointCount: 51 }, { stepHz: 900_000 }]) {
+    const applied = await configure({
+      startHz: START_HZ,
+      stopHz: STOP_HZ,
+      rbwHz: null,
+      ...ignored,
+    });
+    assert.equal(applied.status, 200);
+    assert.equal(applied.body.stepHz, 250_000);
+    assert.equal(applied.body.pointCount, 584);
+  }
+  // an RBW is still a choice, and the count follows from it
+  const chosen = await configure({
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+    rbwHz: 100_000,
+    pointCount: 51,
+  });
+  assert.equal(chosen.body.rbwHz, 100_000);
+  assert.equal(chosen.body.pointCount, 1460);
 });
 
 test('successive polls see successive sweeps', async (t) => {
