@@ -32,12 +32,21 @@ export const IDX_KHZ = 25;
 export const MIN_FREQUENCY_HZ = 470_000_000;
 export const MAX_FREQUENCY_HZ = 1_000_000_000;
 
-// REAL_TIME_COMPRESSION. 36 (900 kHz) is what the device streams by default.
-// Everything down to 2 (50 kHz) streams clean on hardware; at 1 (25 kHz) the
-// scan data arrives in a layout the engine does not decode, so 2 is the floor.
+// REAL_TIME_COMPRESSION. 36 (900 kHz) is what Wireless Workbench asks for when
+// it scans the whole band. Everything down to 2 (50 kHz) streams clean on
+// hardware; at 1 (25 kHz) the scan data arrives in a layout the engine does
+// not decode, so 2 is the floor.
 export const COMPRESSION_MIN = 2;
 export const COMPRESSION_MAX = 36;
-export const DEFAULT_COMPRESSION = COMPRESSION_MAX;
+
+// How many points a scan has when nobody says how fine it should be: the
+// number Workbench's own whole-band scan has (530 MHz at 900 kHz). Keeping the
+// count, not the 900 kHz, is what keeps a narrower range from coming out as a
+// handful of blocks: on an AD600, 470–616 MHz at 900 kHz is 162 points, each
+// wider than four wireless-microphone channels, and at this count it is 584
+// points 250 kHz apart. It also keeps the data the device has to send per
+// pass about what it is for the scan Workbench is known to run.
+export const AUTO_POINTS = 588;
 
 // As many points as the shell itself will ask for from a step size. A fine
 // resolution over a wide range is also slow: the device sends it in tiles, at
@@ -72,7 +81,9 @@ export const RESOLUTIONS_HZ = Array.from(
  *
  * Resolution has one knob, so the request's three ways of asking for it are
  * read in order of how explicit they are: `rbwHz`, then `pointCount`, then
- * `stepHz`. With none of them the device's own default applies.
+ * `stepHz`. With none of them the resolution follows the range, to give
+ * about AUTO_POINTS points: 900 kHz for the whole band, finer for less of it,
+ * down to the device's 50 kHz.
  *
  * `curves` names the antennas to scan, 1 (A) to 6 (F). Absent or empty means
  * all six.
@@ -95,7 +106,7 @@ export function planScan(request = {}) {
   const stopIdx = clamp(hzToIdx(wantStop), startIdx + MIN_SPAN_IDX, MAX_IDX);
   const spanIdx = stopIdx - startIdx;
 
-  let wanted = DEFAULT_COMPRESSION;
+  let wanted = spanIdx / AUTO_POINTS;
   if (isNum(request.rbwHz) && request.rbwHz > 0) {
     wanted = request.rbwHz / compressionToHz(1);
   } else if (isNum(request.pointCount) && request.pointCount > 1) {

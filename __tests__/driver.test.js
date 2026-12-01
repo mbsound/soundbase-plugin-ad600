@@ -86,6 +86,36 @@ test('with nothing asked for, the plan is the full band at the default resolutio
   assert.equal(plan.stopHz, 998_300_000);
 });
 
+// Seen on an AD600: left on Auto, 470–616 MHz came out at the whole band's
+// 900 kHz, as 162 blocky points. Auto keeps the number of points instead.
+test('with no resolution asked for, a narrower range gets a finer one', () => {
+  const auto = (startHz, stopHz) => planScan({ startHz, stopHz });
+  const tv = auto(470e6, 616e6);
+  assert.equal(tv.stepHz, 250_000);
+  assert.equal(tv.pointCount, 584);
+  // about the same number of points whatever the range…
+  for (const [start, stop] of [
+    [470e6, 1000e6],
+    [470e6, 698e6],
+    [470e6, 616e6],
+    [520e6, 580e6],
+  ]) {
+    const { pointCount } = auto(start, stop);
+    assert.ok(
+      pointCount > 540 && pointCount < 640,
+      `${(stop - start) / 1e6} MHz came out as ${pointCount} points`
+    );
+  }
+  // …until the device's finest resolution is reached
+  assert.equal(auto(600e6, 608e6).stepHz, 50_000);
+  assert.equal(auto(600e6, 608e6).pointCount, 160);
+  // and asking for a resolution still gets it
+  assert.equal(
+    planScan({ startHz: 470e6, stopHz: 616e6, rbwHz: 900e3 }).stepHz,
+    900_000
+  );
+});
+
 // Every row here was measured on an AD600 by someone who had one: the device
 // sends floor(span / step) points from the start and never reaches the stop.
 test('the point count predicted is the one the hardware has been seen to send', () => {

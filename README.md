@@ -42,7 +42,7 @@ An AD600 on the network appears in SoundBase's device picker by itself, as
 | SoundBase setting | What the AD600 does |
 |---|---|
 | Start / stop frequency | Scans that range, within 470–1000 MHz, on its 25 kHz channel plan. The last point sits just short of the stop: the device sends `floor(span / step)` points from the start. |
-| RBW | Picks the delivered resolution: 50 kHz to 900 kHz (the default), in 25 kHz steps. Each point is the peak of everything the device measured across that width. A fine RBW over a wide range is coarsened to keep the trace within 2000 points. |
+| RBW | Picks the delivered resolution: 50 kHz to 900 kHz, in 25 kHz steps. Left on **Auto**, the resolution follows the range so that the trace has about 590 points: 900 kHz for the whole 470–1000 MHz band, which is what Wireless Workbench scans it at, 250 kHz for 470–616 MHz, 50 kHz for anything under about 30 MHz wide. Each point is the peak of everything the device measured across that width. A fine RBW over a wide range is coarsened to keep the trace within 2000 points. |
 | Point count | Not a setting the device has. Without an RBW, the count asked for picks the nearest resolution; the count reported back is what that really gives. |
 | Trace mode | Held by SoundBase, per antenna, from the raw data. |
 | Antenna A–F (tick boxes) | Scans only the antennas that are ticked. This is the device's own curve selection, not a filter on the picture: an antenna left out is not scanned, so fewer antennas refresh faster. All six are ticked to begin with, and unticking all of them scans all six. |

@@ -399,7 +399,7 @@ class Ad600Adapter {
    * The AD600 has a range and a resolution and nothing else, and the point
    * count follows from those two. `cfg.rbwHz` sets the resolution when it is
    * there; without it the point count asked for picks the nearest resolution,
-   * and without either the device's default applies. The start and stop stay
+   * and without either the resolution follows the range (scan-plan.js). The start and stop stay
    * as they were when absent.
    *
    * `cfg.controls` carries the antenna tick boxes and the bias switches, and
