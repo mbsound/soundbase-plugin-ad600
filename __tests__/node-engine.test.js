@@ -40,8 +40,10 @@ import {
 import {
   SCAN_SETUP,
   configureScan,
+  forScanData,
   forScanId,
   isArmBlock,
+  scanDataRange,
   planSetup,
   shapeOf,
   subscriptionsOf,
@@ -58,7 +60,10 @@ import {
 import { resolveEngine } from '../driver/engine-process.js';
 import { Ad600Scanner } from '../driver/ad600-scanner.js';
 import { SweepAssembler } from '../driver/sweep-assembler.js';
-import { planScan } from '../driver/scan-plan.js';
+import {
+  planScan,
+  scanDataRange as driverScanDataRange,
+} from '../driver/scan-plan.js';
 import { ADDRESS } from '../driver/device-state.js';
 import {
   fakeLevelTenths,
@@ -192,6 +197,31 @@ test('the scan set-up is the same list, and is rewritten the same', () => {
       subscriptionsOf(block),
       v.subs.map(([, id]) => id)
     );
+  }
+});
+
+test('a scan outside 470–1000 MHz has its scan data subscribed to, the same way', () => {
+  for (const v of vectors.scan_data_range) {
+    const range = scanDataRange({ startKhz: v.start, stopKhz: v.stop });
+    assert.deepEqual(range, { lo: v.lo, hi: v.hi });
+    assert.deepEqual(
+      SCAN_SETUP.map((block) => forScanData(block, range).toString('hex')),
+      v.out,
+      `${v.start}–${v.stop} kHz`
+    );
+  }
+  // inside the band nothing is touched at all
+  const inside = scanDataRange({ startKhz: 470_000, stopKhz: 616_000 });
+  for (const block of SCAN_SETUP)
+    assert.equal(forScanData(block, inside), block);
+  // and the driver's own statement of the rule agrees with the engine's
+  for (const [startHz, stopHz] of [
+    [1240e6, 1260e6],
+    [174e6, 216e6],
+    [470e6, 616e6],
+  ]) {
+    const plan = planScan({ startHz, stopHz });
+    assert.deepEqual(scanDataRange(plan), driverScanDataRange(plan));
   }
 });
 

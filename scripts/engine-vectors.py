@@ -95,6 +95,16 @@ out["wrapper_expect"] = [{"in": hx(c), "n": console.Ad600Console._wrapper_expect
                           "arm": console._is_arm_block(c),
                           "subs": [[k, i] for k, i in console._sub_identities(c)]} for c in cmds]
 
+# the scan-data subscriptions, widened by the launcher for a scan outside 470-1000 MHz
+import run_console
+v = []
+for start, stop in ((470000, 1000000), (0, 0), (174000, 216000), (1240000, 1260000), (174000, 2000000),
+                    (900000, 1300000), (420000, 480000), (470000, 616000)):
+    lo, hi = run_console.scan_data_range(start, stop)
+    widened = run_console.with_scan_data_range(console.INIT_COMMANDS, lo, hi, n.pdu_decode)
+    v.append({"start": start, "stop": stop, "lo": lo, "hi": hi, "out": list(widened)})
+out["scan_data_range"] = v
+
 # scan events, well-formed and not
 def scan_event(curve, lo, hi, comp, levels, scan=0):
     key = ("RF_SCAN_DATA:RSSI/SCAN=%d/CURVE_IDX=%d/FREQ_IDX=%d-%d;%d" % (scan, curve, lo, hi, comp)).encode()

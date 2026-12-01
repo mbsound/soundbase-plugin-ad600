@@ -799,7 +799,9 @@ export class ScanSession {
   #onValue(vector, addr, value) {
     this.#say(
       `DMP ${(DMP_NAMES[vector] ?? `vec${vector ?? 0}`).padEnd(11)} addr=0x${hex(addr, 8)}  ` +
-        `val[${value.length}]=${value.subarray(0, 16).toString('hex')}`
+        // more of a value than the Python prints (16 bytes), so that a list
+        // of antenna ranges can be read whole
+        `val[${value.length}]=${value.subarray(0, 64).toString('hex')}`
     );
 
     if (

@@ -9,6 +9,9 @@
 //   - the read of the scan id (0x0107010f) is taken out of the sequence, and
 //     sent later, on its own, as the claim on the scan;
 //   - the two "prepare a frequency list" writes (0x0109002a) are not sent;
+//   - for a scan that reaches outside 470–1000 MHz, the subscriptions to scan
+//     data are widened to take in the end that does (the Python engine's
+//     launcher does this for it);
 //   - the blocks that configure and start the scan are held back until the
 //     device says it is ready for them;
 //   - nothing after the scan start is sent. That tail is the rest of Wireless
@@ -63,14 +66,10 @@ export function configureScan(
   return out;
 }
 
-/**
- * Every "/SCAN=0" in a block rewritten for scan slot `id`, with the lengths
- * around it corrected: a two-digit id makes the names a byte longer.
- */
-export function forScanId(block, id) {
-  if (!id) return block;
-  const from = ascii('SCAN=0');
-  const to = ascii(`SCAN=${id}`);
+// Replace `from` with `to` wherever it occurs in the property names of a
+// block, and correct the two lengths each name is counted in: the two bytes
+// before the name (which count themselves) and the PDU's own.
+function rename(block, from, to) {
   const grow = to.length - from.length;
   const parts = [];
   let i = 0;
@@ -83,18 +82,18 @@ export function forScanId(block, id) {
     const pdu = block.subarray(i, r.end);
     const pieces = [];
     let count = 0;
-    let from0 = 0;
+    let at0 = 0;
     for (;;) {
-      const at = pdu.indexOf(from, from0);
+      const at = pdu.indexOf(from, at0);
       if (at < 0) break;
-      pieces.push(pdu.subarray(from0, at), to);
-      from0 = at + from.length;
+      pieces.push(pdu.subarray(at0, at), to);
+      at0 = at + from.length;
       count += 1;
     }
     if (!count) {
       parts.push(pdu);
     } else {
-      pieces.push(pdu.subarray(from0));
+      pieces.push(pdu.subarray(at0));
       const body = Buffer.concat(pieces);
       // the name's own length field follows this PDU's vector and address type
       const field =
@@ -108,6 +107,42 @@ export function forScanId(block, id) {
     i = r.end;
   }
   return Buffer.concat(parts);
+}
+
+/**
+ * Every "/SCAN=0" in a block rewritten for scan slot `id`: a two-digit id
+ * makes the names a byte longer.
+ */
+export const forScanId = (block, id) =>
+  id ? rename(block, ascii('SCAN=0'), ascii(`SCAN=${id}`)) : block;
+
+// index 0 is 174 MHz, 25 kHz an index: the device's own frequency plan
+const BASE_KHZ = 174_000;
+const IDX_KHZ = 25;
+/** what Wireless Workbench's own set-up subscribes to: 470–1000 MHz */
+export const PROVEN_DATA = { lo: 11840, hi: 33040 };
+
+/**
+ * The frequency indexes to subscribe to scan data for: the band the set-up
+ * asks for as it stands, stretched to whichever end of the scan lies outside
+ * it. The same rule as `scanDataRange` in ../scan-plan.js and the Python
+ * engine's launcher.
+ */
+export function scanDataRange({ startKhz, stopKhz } = {}) {
+  let { lo, hi } = PROVEN_DATA;
+  if (startKhz) lo = Math.min(lo, Math.round((startKhz - BASE_KHZ) / IDX_KHZ));
+  if (stopKhz) hi = Math.max(hi, Math.round((stopKhz - BASE_KHZ) / IDX_KHZ));
+  return { lo: Math.max(lo, 0), hi };
+}
+
+/** A block with its scan-data subscriptions made for other indexes. */
+export function forScanData(block, { lo, hi }) {
+  if (lo === PROVEN_DATA.lo && hi === PROVEN_DATA.hi) return block;
+  return rename(
+    block,
+    ascii(`FREQ_IDX=${PROVEN_DATA.lo}-${PROVEN_DATA.hi}`),
+    ascii(`FREQ_IDX=${lo}-${hi}`)
+  );
 }
 
 /** How many PDUs a block holds, and the vector of the first. */
@@ -178,9 +213,10 @@ function step(block) {
  * @param {object} scan what configureScan takes
  */
 export function planSetup(scan) {
+  const data = scanDataRange(scan);
   const steps = [];
   for (const original of SCAN_SETUP) {
-    const block = configureScan(original, scan);
+    const block = forScanData(configureScan(original, scan), data);
     if (block.includes(SCAN_ID_READ) || block.includes(LIST_EXPORT)) continue;
     steps.push(step(block));
   }

@@ -36,7 +36,7 @@ What is known is narrower and is checked on every `npm test`
   takes a join, agrees a key, answers reads and subscriptions, grants or
   refuses the scan and streams scan data, and keeps everything it was sent,
   decrypted. `scripts/engine-session.mjs` records what the Python engine
-  sends it over three sessions. This engine must send the same: every
+  sends it over four sessions. This engine must send the same: every
   reliable packet, in the same order, with the same sequence numbers and the
   same contents, and report the same scan tiles. Where there is a Python to
   run, the test also re-runs the Python engine against the record, so the
@@ -56,3 +56,8 @@ with this engine than with the Python one, that is where to look first.
   it searches, not from the start of the stream.
 - The log has fewer lines: nothing per packet received.
 - It exits when its stdin closes, which the Python needs `run_console.py` for.
+- It widens the scan-data subscription for a scan outside 470–1000 MHz
+  itself, where the Python has it done by `run_console.py`. What is sent is
+  the same, and checked to be.
+- It prints up to 64 bytes of a property value, not 16, so that a list of
+  antenna ranges reaches the plugin whole.

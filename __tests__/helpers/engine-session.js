@@ -60,6 +60,16 @@ export const SCENARIOS = {
   // the full band as Wireless Workbench scans it, from a device whose stream
   // is continuous rather than block-aligned
   'full-band': { device: { aligned: false }, scan: {} },
+  // 1.2 GHz, as used in Japan: outside the band the set-up asks for scan data
+  // from, so the subscription has to be widened to reach it
+  'above-1ghz': {
+    device: {},
+    scan: {
+      AD600_RT_COMPRESSION: '2',
+      AD600_SCAN_START_KHZ: '1240000',
+      AD600_SCAN_STOP_KHZ: '1260000',
+    },
+  },
   // somebody else has the scan
   'not-owner': { device: { owner: false }, scan: {} },
 };
