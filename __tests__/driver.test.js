@@ -766,7 +766,8 @@ async function scannerWith(t, timings = {}) {
   const browser = new SlpBrowser({
     port: slpPort,
     multicast: false,
-    absentMs: 150,
+    // long enough that a busy machine's gap between adverts is not an absence
+    absentMs: 400,
   });
   const statuses = [];
   const fatals = [];
@@ -838,7 +839,7 @@ test('a refused scan claim is not retried: the scanner waits for a power-cycle',
   // Wireless Workbench is quit, and the device is switched off and on again
   delete process.env.SB_AD600_FAKE_SCENARIO;
   unit.powerOff();
-  await delay(350);
+  await delay(900);
   assert.equal(
     statuses.filter((s) => s === 'starting').length,
     1,
@@ -850,6 +851,44 @@ test('a refused scan claim is not retried: the scanner waits for a power-cycle',
   });
   assert.equal(statuses.filter((s) => s === 'starting').length, 2);
   assert.deepEqual(fatals, []);
+});
+
+// The listener stops when nobody needs it, so by the time a claim is refused
+// the last advert it heard can be a whole session old. Stale is not gone.
+test('a device last heard from a while ago is not taken for one that restarted', async (t) => {
+  scenario(t, 'not-owner');
+  // silent at first, as a listener that has only just started again is, then
+  // hearing the device, which was there all along
+  let asked = 0;
+  const discovery = {
+    absentMs: 300,
+    hold: () => () => {},
+    isPresent: () => (asked++ < 4 ? false : true),
+  };
+  const statuses = [];
+  const scanner = new Ad600Scanner({
+    engine: FAKE,
+    device: DEVICE,
+    local: LOCAL,
+    discovery,
+    timings: { ...PATIENT, presencePollMs: 20 },
+  });
+  scanner.onStatus = (status) =>
+    statuses.push(
+      status.reason ? `${status.state}:${status.reason}` : status.state
+    );
+  t.after(() => scanner.stop());
+  scanner.start(planScan());
+  await until(() => statuses.includes('blocked:not-owner'), {
+    what: 'the block',
+  });
+  await delay(600);
+  assert.ok(asked > 6, 'it kept looking');
+  assert.equal(
+    statuses.filter((s) => s === 'starting').length,
+    1,
+    'the refused claim was not made again'
+  );
 });
 
 test('a refused session is tried again under a new identity, then waited out', async (t) => {

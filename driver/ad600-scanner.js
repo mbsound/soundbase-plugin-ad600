@@ -43,7 +43,16 @@ export const DEFAULT_TIMINGS = {
   quietMs: 600,
   /** between looks at whether a blocked device has been power-cycled */
   presencePollMs: 2_000,
+  /**
+   * how long the listener gets to hear a blocked device before its silence
+   * counts as the device being off; the listener's own idea of "absent"
+   * unless set
+   */
+  presenceGraceMs: null,
 };
+
+// what the listener calls absent, when it does not say
+const DEFAULT_PRESENCE_GRACE_MS = 8_000;
 
 const MAX_FAILED_STARTS = 3;
 
@@ -343,17 +352,30 @@ export class Ad600Scanner {
    * Wait for the device to disappear from the network and return — the
    * power-cycle that frees its scan slot. Resolves true to try again, false
    * if the scan was stopped or retuned in the meantime.
+   *
+   * The listener is only running while someone needs it, so when this starts
+   * the last advert it heard may be a session old. That is not the device
+   * having gone away, and taking it for that would retry the refused claim as
+   * soon as the next advert came in, which is the one thing not to do. So
+   * silence only counts once the listener has had long enough to hear a
+   * device that is there.
    */
   async #awaitPowerCycle(reason, generation) {
     this.#status('blocked', reason);
     const release = this.discovery.hold();
     try {
       let wentAway = false;
+      const listeningSince = Date.now();
+      const grace =
+        this.timings.presenceGraceMs ??
+        this.discovery.absentMs ??
+        DEFAULT_PRESENCE_GRACE_MS;
       while (this.#current(generation)) {
         // null: listening is not possible here, so nothing can be concluded
         const present = this.discovery.isPresent(this.device.host);
-        if (present === false) wentAway = true;
-        else if (present === true && wentAway) {
+        if (present === false) {
+          if (Date.now() - listeningSince >= grace) wentAway = true;
+        } else if (present === true && wentAway) {
           this.log('info', `${this.device.host} has restarted; scanning again`);
           return true;
         }
