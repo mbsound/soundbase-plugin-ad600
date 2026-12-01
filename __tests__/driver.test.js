@@ -23,6 +23,7 @@ import {
   hzToIdx,
   idxToHz,
   planScan,
+  scanDataRange,
 } from '../driver/scan-plan.js';
 import { SweepAssembler } from '../driver/sweep-assembler.js';
 import {
@@ -74,9 +75,9 @@ test('the channel plan is 25 kHz per index from 174 MHz', () => {
   assert.equal(hzToIdx(470_012_000), 11_840, 'rounds to the nearest index');
 });
 
-test('with nothing asked for, the plan is the full band at the default resolution', () => {
+test('with nothing asked for, the plan is the band Workbench scans, at its resolution', () => {
   const plan = planScan();
-  assert.equal(plan.startHz, MIN_FREQUENCY_HZ);
+  assert.equal(plan.startHz, 470_000_000);
   assert.equal(plan.startKhz, 470_000);
   assert.equal(plan.stopKhz, 1_000_000);
   assert.equal(plan.compression, COMPRESSION_MAX);
@@ -115,6 +116,56 @@ test('with no resolution asked for, a narrower range gets a finer one', () => {
   );
 });
 
+// The device says it scans 174 MHz to 2 GHz. Scan data is subscribed to by
+// frequency index, and the subscription only reaches outside the band every
+// scan so far has been in when the scan itself does.
+test('a scan can be anywhere from 174 MHz to 2 GHz, and its data is asked for', () => {
+  assert.equal(MIN_FREQUENCY_HZ, 174e6);
+  assert.equal(MAX_FREQUENCY_HZ, 2000e6);
+  const japan = planScan({ startHz: 1240e6, stopHz: 1260e6 });
+  assert.equal(japan.startKhz, 1_240_000);
+  assert.equal(japan.stopKhz, 1_260_000);
+  assert.equal(japan.stepHz, 50_000);
+  assert.equal(japan.pointCount, 400);
+  assert.equal(idxToHz(japan.startIdx), 1240e6);
+  // inside the band: the subscription Workbench makes, untouched
+  assert.deepEqual(scanDataRange(planScan({ startHz: 470e6, stopHz: 616e6 })), {
+    lo: 11840,
+    hi: 33040,
+  });
+  assert.deepEqual(scanDataRange(planScan()), { lo: 11840, hi: 33040 });
+  // outside it: stretched to the end that is
+  assert.deepEqual(scanDataRange(japan), { lo: 11840, hi: 43440 });
+  assert.deepEqual(scanDataRange(planScan({ startHz: 174e6, stopHz: 216e6 })), {
+    lo: 0,
+    hi: 33040,
+  });
+  const everything = planScan({ startHz: 0, stopHz: 9e9 });
+  assert.deepEqual(scanDataRange(everything), { lo: 0, hi: 73040 });
+  assert.equal(everything.stepHz, 900_000);
+});
+
+test('the range an antenna is set for is read as a list of ranges', () => {
+  const state = new DeviceState();
+  const set = (text) =>
+    state.update(ADDRESS.antennaRange, Buffer.from(text), text.length);
+  assert.equal(state.antennaCovers(0, 470_000, 616_000), null, 'not said yet');
+  assert.equal(set('470000-1000000'), 'condition');
+  assert.equal(state.antennaCovers(0, 470_000, 616_000), true);
+  assert.equal(state.antennaCovers(0, 1_240_000, 1_260_000), false);
+  assert.equal(state.antennaCovers(0, 900_000, 1_100_000), false);
+  set('470000-636000, 1240000-1260000');
+  assert.equal(state.antennaCovers(0, 1_240_000, 1_260_000), true);
+  assert.equal(state.antennaCovers(0, 600_000, 700_000), false);
+  // a value the engine could only print the start of is not believed
+  const state2 = new DeviceState();
+  assert.equal(
+    state2.update(ADDRESS.antennaRange, Buffer.from('470000-636000,94'), 29),
+    null
+  );
+  assert.equal(state2.antennaCovers(0, 470_000, 616_000), null);
+});
+
 // Every row here was measured on an AD600 by someone who had one: the device
 // sends floor(span / step) points from the start and never reaches the stop.
 test('the point count predicted is the one the hardware has been seen to send', () => {
@@ -139,9 +190,14 @@ test('the plan stays inside what the device does, whatever is asked for', () => 
   const wide = planScan({ startHz: -5, stopHz: 9e12, rbwHz: 1 });
   assert.equal(wide.startHz, MIN_FREQUENCY_HZ);
   assert.ok(wide.stopHz <= MAX_FREQUENCY_HZ);
+  // everything the device has, at the coarsest it goes: the one scan that
+  // comes out a little over the cap, since there is nothing coarser to use
+  assert.equal(wide.compression, COMPRESSION_MAX);
+  assert.equal(wide.pointCount, 2028);
   // the finest the device goes would be 10 600 points here; it is coarsened
-  assert.ok(wide.pointCount <= MAX_POINTS);
-  assert.ok(wide.pointCount > MAX_POINTS * 0.9);
+  const band = planScan({ startHz: 470e6, stopHz: 1000e6, rbwHz: 1 });
+  assert.ok(band.pointCount <= MAX_POINTS);
+  assert.ok(band.pointCount > MAX_POINTS * 0.9);
 
   const narrow = planScan({ startHz: 470e6, stopHz: 500e6, rbwHz: 1 });
   assert.equal(narrow.compression, COMPRESSION_MIN);

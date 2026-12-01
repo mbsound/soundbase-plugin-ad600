@@ -11,7 +11,7 @@ a child process and reads its output.
 | `ad600_console.py` | [mbsound/AD600-Web-Based-Spectrum-Scan](https://github.com/mbsound/AD600-Web-Based-Spectrum-Scan), unmodified. The whole session: SLP advert, SDT join, association, the scan-ownership claim, the arm, decode, `FRAME` output, clean teardown. This is the program that runs. |
 | `ad600_native.py` | Same repository, unmodified. ACN/SDT/DMP encoding and the cryptography. |
 | `LICENSE` | That repository's licence (MIT), which covers the two files above. |
-| `run_console.py` | Written for this plugin. Starts the console and makes it exit, cleanly, if the plugin dies. |
+| `run_console.py` | Written for this plugin. Starts the console and makes it exit, cleanly, if the plugin dies. For a scan that reaches outside 470–1000 MHz it also widens the console's subscription to scan data, in the console's command list in memory; for any other scan the list is used as it stands. |
 
 Copied from that repository's `engine/` at commit
 `b0a3cd86d0cf5915a7393ba3f2f8b912c1d70047` ("verified on hardware",

@@ -43,6 +43,8 @@
 //   SB_AD600_FAKE_FAULTS    any of, comma-separated: overload, hot, fans,
 //                           bias:<A–F> (a bias fault on that port),
 //                           disabled:<A–F> (that antenna is disabled)
+//   SB_AD600_FAKE_RANGE     the range every antenna port is set for, in kHz
+//                           (470000-1000000)
 //   SB_AD600_FAKE_WRITES    a file every write it receives is appended to,
 //                           as `<address> <value>` in hexadecimal
 
@@ -122,7 +124,11 @@ function describeDevice() {
     property('GET_REPLY', BIAS_ADDR + i, [bias[i] ? 1 : 0]);
     property('GET_REPLY', 0x01070480 + i, [faulted.includes(i) ? 1 : 0]);
     property('GET_REPLY', 0x010704d0 + i, [disabled.includes(i) ? 0 : 2]);
-    property('GET_REPLY', 0x01070440 + i, Buffer.from('470000-1000000'));
+    property(
+      'GET_REPLY',
+      0x01070440 + i,
+      Buffer.from(env.SB_AD600_FAKE_RANGE || '470000-1000000')
+    );
   }
   // and the odd scan packet the real engine misreads as a property
   property('EVENT', BIAS_ADDR + 2, [0x52, 0x46, 0x5f, 0x53, 0x43, 0x41, 0x4e]);

@@ -39,7 +39,7 @@ An AD600 on the network appears in SoundBase's device picker by itself, as
 
 | SoundBase setting | What the AD600 does |
 |---|---|
-| Start / stop frequency | Scans that range, within 470–1000 MHz, on its 25 kHz channel plan. The last point sits just short of the stop: the device sends `floor(span / step)` points from the start. |
+| Start / stop frequency | Scans that range, within 174 MHz–2 GHz, on its 25 kHz channel plan. Outside 470–1000 MHz is untested (see [Known limits](#known-limits)), and each antenna port has to be set for the range on the AD600 itself. The last point sits just short of the stop: the device sends `floor(span / step)` points from the start. |
 | RBW | Picks the delivered resolution: 50 kHz to 900 kHz, in 25 kHz steps. Left on **Auto**, the resolution follows the range so that the trace has about 590 points: 900 kHz for the whole 470–1000 MHz band, which is what Wireless Workbench scans it at, 250 kHz for 470–616 MHz, 50 kHz for anything under about 30 MHz wide. Each point is the peak of everything the device measured across that width. A fine RBW over a wide range is coarsened to keep the trace within 2000 points. |
 | Point count | Not offered. The device has no such setting: the points follow from the range and the RBW, and SoundBase shows the count the scan has. |
 | Trace mode | Held by SoundBase, per antenna, from the raw data. |
@@ -56,6 +56,7 @@ While it scans, the plugin passes on what the AD600 reports about itself:
 | RF overload | A signal at an antenna input is strong enough to upset the readings. |
 | Antenna bias fault | The DC supply on that port is shorted or overloaded, so an active antenna there is unpowered. |
 | Antenna disabled | An antenna that is ticked here is set to Disabled in the AD600's own antenna settings. |
+| Antenna range | The scan reaches outside the frequency range an antenna port is set for on the AD600, so there may be nothing to see there. |
 | Over temperature, fans | The unit says it is too hot, or that its fans need servicing. |
 
 The unit's name, firmware version, temperature, bias switches and per-antenna
@@ -115,12 +116,15 @@ In rough order of how much each matters:
    firmware …, … °C, bias …, antenna mode …` is decoded from the device's
    property map and has never been compared with a real unit's front panel.
    Check it against one, the firmware version and temperature above all.
-7. **Frequencies outside 470–1000 MHz.** The hardware covers 174 MHz–2 GHz,
-   and the web app this engine comes from offers presets across all of it, but
-   the engine subscribes to scan data for 470–1000 MHz only and every scan its
-   notes record a check of lies inside that. Widening it means finding out
-   what the device sends for the rest, then moving the two limits in
-   `driver/scan-plan.js`.
+7. **Frequencies outside 470–1000 MHz.** The plugin now offers the whole
+   174 MHz–2 GHz the device's property map gives for a scan, and for a scan
+   that reaches outside 470–1000 MHz the engine widens its subscription to
+   scan data to match (the engine logs `scan data subscribed for frequency
+   indexes …`). Nobody has yet looked at what an AD600 sends for it. Check, in
+   this order: that the antenna ports are set for the range on the AD600
+   (the plugin warns when they are not); that a trace arrives at all; that a
+   known carrier sits at the right frequency; and that a scan back inside
+   470–1000 MHz still behaves as before.
 
 `SB_AD600_ENGINE_LOG=/tmp/ad600.log npm start` keeps the engine's full log
 (PowerShell: `$env:SB_AD600_ENGINE_LOG="$env:TEMP\ad600.log"; npm start`).
@@ -184,8 +188,12 @@ The guide set the plugin template ships is in [docs/](docs/README.md), and
   is the way to remove that, and is not built yet.
 - **One controller.** This plugin and Wireless Workbench cannot scan the same
   AD600 at the same time, and that is the device's rule, not the plugin's.
-- **470–1000 MHz, 50–900 kHz.** What the engine covers and has been validated
-  at, not what the hardware can do. 25 kHz does not decode.
+- **Outside 470–1000 MHz is untested.** Every scan checked against hardware
+  so far lies inside that band, which is also all Wireless Workbench's own
+  scan set-up asks for. The rest of 174 MHz–2 GHz is offered because the
+  device says it scans it, and the request for its scan data is built from
+  the device's own description of how that data is addressed.
+- **50–900 kHz.** 25 kHz does not decode.
 - **Antenna selection, bias and the device's own warnings have only met the
   stand-in.** The engine's authors confirmed on hardware that the device
   honours the curve selection and the bias switch; the code here that drives

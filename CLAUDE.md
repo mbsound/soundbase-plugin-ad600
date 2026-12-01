@@ -59,6 +59,11 @@ are not obvious from the code and are expensive to get wrong.
   file, default to "leave as set", and are asked for once per session: do not
   make a saved project push bias on to whatever AD600 it is opened against,
   and do not re-send a switch the device has moved back.
+- **A scan inside 470–1000 MHz is sent what it always was.** The wider range
+  (174 MHz–2 GHz) is offered on the device's word and is untested; the scan
+  data subscription is only widened for a scan that reaches outside the old
+  band, so that nothing changes for the scans that are known to work. Keep it
+  that way until someone has seen the rest on hardware.
 - **The plugin only knows the device while a scan runs.** There is no session
   outside a sweep, so faults, bias state and device details come from what
   the engine prints during one (`driver/device-state.js`), and a value is

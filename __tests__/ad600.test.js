@@ -252,8 +252,8 @@ test('out-of-range configuration is clamped, not rejected', async () => {
 
   // a fine resolution over a wide range is coarsened to a sensible trace
   const dense = await configure({
-    startHz: caps.minFrequencyHz,
-    stopHz: caps.maxFrequencyHz,
+    startHz: 470_000_000,
+    stopHz: 1_000_000_000,
     rbwHz: 50_000,
   });
   assert.equal(dense.status, 200);
@@ -557,6 +557,59 @@ test('unticking every antenna scans all six: clamped, not rejected', async (t) =
   // a value that is not one of the switch's own is the one that does nothing
   const odd = await configure({ controls: { biasB: 'maybe' } });
   assert.equal(odd.body.controls.biasB, 'keep');
+});
+
+// The AD600 scans 174 MHz to 2 GHz, and 1.2 GHz is in everyday use in Japan.
+// A scan up there is asked for like any other; what an antenna port is set
+// for on the device decides whether there is anything to see.
+test('a scan above 1 GHz is run, and an antenna not set for it is pointed out', async (t) => {
+  t.after(async () => {
+    delete process.env.SB_AD600_FAKE_RANGE;
+    await stopSweep();
+    await configure({ startHz: START_HZ, stopHz: STOP_HZ, rbwHz: RBW_HZ });
+  });
+  const caps = (await listed()).capabilities;
+  assert.equal(caps.minFrequencyHz, 174_000_000);
+  assert.equal(caps.maxFrequencyHz, 2_000_000_000);
+
+  const applied = await configure({
+    startHz: 1_240_000_000,
+    stopHz: 1_260_000_000,
+    rbwHz: null,
+  });
+  assert.equal(applied.body.startHz, 1_240_000_000);
+  assert.equal(applied.body.resolved.rbwHz, 50_000);
+  assert.equal(applied.body.pointCount, 400);
+
+  // this pretend unit's antennas are set for 470–1000 MHz, as a new one's are
+  await startSweep();
+  const got = await trace();
+  assert.equal(got.status, 200);
+  assert.equal(got.body.startHz, 1_240_000_000);
+  assert.equal(got.body.stopHz, 1_259_950_000);
+  const device = await until(
+    async () => {
+      const d = await listed();
+      return d.status.warnings?.some((w) => w.id === 'antenna-range')
+        ? d
+        : null;
+    },
+    { what: 'the antenna range warning' }
+  );
+  const [warning] = device.status.warnings;
+  assert.equal(warning.severity, 'warning');
+  assert.match(warning.message, /1240–1260 MHz/);
+  assert.match(warning.message, /antenna A, B, C, D, E and F are set for/);
+  assert.match(warning.message, /\(470-1000 MHz\)/);
+  assert.ok(warning.message.length <= 500);
+
+  // set for it, there is nothing to say
+  await stopSweep();
+  process.env.SB_AD600_FAKE_RANGE = '174000-2000000';
+  await startSweep();
+  await trace();
+  await delay(150);
+  assert.equal((await listed()).status.warnings, undefined);
 });
 
 // The bias switches are the device's, not the scan's. Nothing is written to

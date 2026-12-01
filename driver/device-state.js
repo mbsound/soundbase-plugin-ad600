@@ -143,8 +143,12 @@ export class DeviceState {
       return set(
         this.range,
         i,
-        range && /^[ 0-9,-]+$/.test(range) ? range : null,
-        'detail'
+        // whole only: the engine prints 16 bytes of a value, and a list of
+        // ranges cut short there would be read as narrower than it is
+        range && length === bytes.length && /^[ 0-9,-]+$/.test(range)
+          ? range
+          : null,
+        'condition'
       );
     }
     if (addr >= ADDRESS.curveName && addr <= ADDRESS.curveName + 6) {
@@ -187,6 +191,24 @@ export class DeviceState {
       default:
         return null;
     }
+  }
+
+  /**
+   * Does the range an antenna port is set for on the device take in a scan
+   * of `startKhz` to `stopKhz`? Null when the device has not said, or said
+   * something this cannot read.
+   *
+   * RF_ANTENNA:RANGE is a list of ranges in kHz, "470000-636000,941000-960000".
+   */
+  antennaCovers(index, startKhz, stopKhz) {
+    const range = this.range[index];
+    if (!range) return null;
+    const spans = range
+      .split(',')
+      .map((part) => /^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(part))
+      .map((m) => (m ? [Number(m[1]), Number(m[2])] : null));
+    if (!spans.length || spans.includes(null)) return null;
+    return spans.some(([lo, hi]) => lo <= startKhz && stopKhz <= hi);
   }
 
   /** One line for the log: what kind of unit this is and how it is set up. */

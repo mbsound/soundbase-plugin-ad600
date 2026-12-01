@@ -36,7 +36,7 @@ What to scan:
 
 | | |
 |---|---|
-| `AD600_SCAN_START_KHZ`, `AD600_SCAN_STOP_KHZ` | the range |
+| `AD600_SCAN_START_KHZ`, `AD600_SCAN_STOP_KHZ` | the range, anywhere in 174 000–2 000 000. An engine subscribes to scan data for frequency indexes 11840–33040 (470–1000 MHz), stretched to whichever end of this range lies outside that (`scanDataRange` in `scan-plan.js`) |
 | `AD600_RT_COMPRESSION` | delivered resolution ÷ 25 kHz |
 
 | `AD600_CURVE_SELECT` | which antennas: a bit mask in decimal, bit `n` for curve `n`, so 126 is all six and 36 is B and E. Left unset for all six |
