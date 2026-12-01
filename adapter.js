@@ -169,7 +169,7 @@ const listOf = (letters) =>
     : `${letters.slice(0, -1).join(', ')} and ${letters[letters.length - 1]}`;
 
 // What the AD600 reports about itself, as what a user should know about it.
-function conditionsOf(state, curves) {
+function conditionsOf(state, { curves, startKhz, stopKhz }) {
   const out = [];
   if (state.overTemperature) {
     out.push({
@@ -201,6 +201,25 @@ function conditionsOf(state, curves) {
         'usually a shorted cable or an antenna drawing too much current. ' +
         'An active antenna on that port is not powered. Check the cable and ' +
         'the antenna.',
+    });
+  }
+  const outside = curves
+    .filter(
+      (curve) => state.antennaCovers(curve - 1, startKhz, stopKhz) === false
+    )
+    .map((curve) => ANTENNAS[curve - 1]);
+  if (outside.length) {
+    const mhz = (khz) => String(khz / 1000);
+    out.push({
+      id: 'antenna-range',
+      severity: 'warning',
+      message:
+        `This scan, ${mhz(startKhz)}–${mhz(stopKhz)} MHz, reaches outside the ` +
+        `frequency range antenna ${listOf(outside)} ` +
+        `${outside.length > 1 ? 'are' : 'is'} set for on the AD600 ` +
+        `(${state.range[ANTENNAS.indexOf(outside[0])].replace(/(\d+)/g, (khz) => mhz(Number(khz)))} MHz). ` +
+        'The AD600 may show nothing there. Set the antenna range on the ' +
+        'AD600 to cover what you want to scan.',
     });
   }
   const disabled = curves
@@ -612,7 +631,7 @@ class Ad600Adapter {
       [
         this.trouble,
         this.filling ? FILLING : null,
-        ...conditionsOf(this.state, this.plan.curves),
+        ...conditionsOf(this.state, this.plan),
       ].filter(Boolean)
     );
   }

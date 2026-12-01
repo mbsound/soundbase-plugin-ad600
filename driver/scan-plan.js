@@ -25,12 +25,21 @@ import { curveMask, normalizeCurves } from './device-state.js';
 export const FREQ_BASE_KHZ = 174_000;
 export const IDX_KHZ = 25;
 
-// The band the engine can deliver. The AD600's front end reaches further in
-// both directions, but the engine subscribes to scan data for frequency
-// indexes 11840–33040 only, which is this band, and every scan on record that
-// was checked against hardware lies inside it.
-export const MIN_FREQUENCY_HZ = 470_000_000;
-export const MAX_FREQUENCY_HZ = 1_000_000_000;
+// What the device says it can scan: its property map gives 174 MHz to 2 GHz
+// for the scan's start and stop, in 25 kHz steps, and scan data for frequency
+// indexes 0 to 73040, which is the same band.
+export const MIN_FREQUENCY_HZ = 174_000_000;
+export const MAX_FREQUENCY_HZ = 2_000_000_000;
+
+// The part of that band every scan checked against hardware so far lies in,
+// and the one Wireless Workbench's own scan covers: frequency indexes 11840 to
+// 33040. The scan set-up subscribes to scan data for these indexes, and a
+// scan that reaches outside them has the subscription widened to take in its
+// ends (`scanDataRange`). What the device then sends from outside has not
+// been looked at by anyone who has worked on this, so a scan that stays
+// inside is sent exactly what it always was.
+export const PROVEN_MIN_FREQUENCY_HZ = 470_000_000;
+export const PROVEN_MAX_FREQUENCY_HZ = 1_000_000_000;
 
 // REAL_TIME_COMPRESSION. 36 (900 kHz) is what Wireless Workbench asks for when
 // it scans the whole band. Everything down to 2 (50 kHz) streams clean on
@@ -51,10 +60,11 @@ export const AUTO_POINTS = 588;
 // As many points as the shell itself will ask for from a step size. A fine
 // resolution over a wide range is also slow: the device sends it in tiles, at
 // very uneven rates, and the last of them can take a minute to turn up.
+// (The whole 174 MHz–2 GHz at the coarsest resolution is 2028, and is let be.)
 export const MAX_POINTS = 2000;
 
-export const DEFAULT_START_HZ = MIN_FREQUENCY_HZ;
-export const DEFAULT_STOP_HZ = MAX_FREQUENCY_HZ;
+export const DEFAULT_START_HZ = PROVEN_MIN_FREQUENCY_HZ;
+export const DEFAULT_STOP_HZ = PROVEN_MAX_FREQUENCY_HZ;
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -144,6 +154,17 @@ export function planScan(request = {}) {
     key: `${startIdx}:${stopIdx}:${compression}:${mask}`,
   };
 }
+
+/**
+ * The frequency indexes an engine subscribes to scan data for, given the
+ * range it is told to scan: the proven band, stretched to whichever end of
+ * the scan lies outside it. Both engines apply this same rule from
+ * AD600_SCAN_START_KHZ and AD600_SCAN_STOP_KHZ.
+ */
+export const scanDataRange = ({ startKhz, stopKhz }) => ({
+  lo: Math.min(hzToIdx(PROVEN_MIN_FREQUENCY_HZ), hzToIdx(startKhz * 1000)),
+  hi: Math.max(hzToIdx(PROVEN_MAX_FREQUENCY_HZ), hzToIdx(stopKhz * 1000)),
+});
 
 /** The grid a plan predicts, in the frequency-index terms scan data arrives in. */
 export const gridOf = (plan) => ({
