@@ -106,5 +106,4 @@ puts one there for one thing only: an antenna's 12 V bias switch
 (`0x01070470`–`0x01070475`), when the user has moved that antenna's bias
 control off "Leave as set". Which antennas are scanned is not a separate
 write: `AD600_CURVE_SELECT` changes the curve selection inside the scan
-configuration block the engine sends anyway, and `AD600_RBW_KHZ` the
-resolution bandwidth in the same block.
+configuration block the engine sends anyway.

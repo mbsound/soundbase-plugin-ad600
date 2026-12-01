@@ -198,21 +198,6 @@ test('the antennas asked for are part of the plan, and a different scan', () => 
   assert.equal(planScan({ ...range, curves: [0, 7] }).key, all.key);
 });
 
-test('the measurement bandwidth is 25 kHz unless 200 is asked for, and a different scan', () => {
-  const range = { startHz: 470e6, stopHz: 616e6, rbwHz: 100e3 };
-  const narrow = planScan(range);
-  assert.equal(narrow.bandwidthKhz, 25);
-  const wide = planScan({ ...range, bandwidthKhz: 200 });
-  assert.equal(wide.bandwidthKhz, 200);
-  assert.notEqual(wide.key, narrow.key, 'so the scan is re-armed');
-  // the filter is not the spacing: the points are where they were
-  assert.equal(wide.pointCount, narrow.pointCount);
-  assert.equal(wide.stepHz, narrow.stepHz);
-  // the device has two, and anything else is the one it has always used
-  assert.equal(planScan({ ...range, bandwidthKhz: 100 }).key, narrow.key);
-  assert.equal(planScan({ ...range, bandwidthKhz: '200' }).key, narrow.key);
-});
-
 // ---------------------------------------------------------------------------
 // sweep assembly
 // ---------------------------------------------------------------------------
@@ -486,18 +471,6 @@ test('a reported value is kept when it has the shape its property has', () => {
   assert.match(state.describe(), /41 °C/);
   assert.match(state.describe(), /bias C on/);
 
-  const list = (textValue) =>
-    state.update(
-      ADDRESS.supportedBandwidths,
-      Buffer.from(textValue),
-      textValue.length
-    );
-  assert.equal(list(';200;25'), 'condition');
-  assert.deepEqual(state.bandwidthsKhz, [200, 25]);
-  assert.equal(list(';200;25'), null);
-  assert.equal(list('RF_SCAN'), null, 'not a list');
-  assert.deepEqual(state.bandwidthsKhz, [200, 25]);
-
   // the engine now and then reads a scan packet as a property
   assert.equal(say(ADDRESS.antennaBias, 0x52, 0x46, 0x5f), null);
   assert.equal(say(ADDRESS.antennaBias, 7), null);
@@ -672,7 +645,6 @@ test('an engine run scans the antennas of its plan and passes on what the device
     stopHz: 616e6,
     rbwHz: 350e3,
     curves: [2, 5],
-    bandwidthKhz: 200,
   });
   const curves = new Set();
   const reported = [];
@@ -691,7 +663,6 @@ test('an engine run scans the antennas of its plan and passes on what the device
   await until(() => curves.size >= 2, { what: 'both antennas' });
   await delay(100);
   assert.deepEqual([...curves].sort(), [2, 5]);
-  assert.match(run.recentOutput(), /SCAN_RESOLUTION_BW → 200 kHz/);
 
   const last = (addr) => reported.filter((r) => r.addr === addr).at(-1);
   assert.deepEqual(last(ADDRESS.antennaBias + 3), {

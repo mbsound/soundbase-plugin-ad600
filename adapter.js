@@ -39,8 +39,6 @@ import {
   ADDRESS,
   ANTENNAS,
   ANTENNA_MODE,
-  BANDWIDTHS_KHZ,
-  DEFAULT_BANDWIDTH_KHZ,
   DeviceState,
 } from './driver/device-state.js';
 import {
@@ -126,7 +124,6 @@ const FILLING = {
 const antennaId = (letter) => `antenna${letter}`;
 const biasId = (letter) => `bias${letter}`;
 const BIAS = ['keep', 'on', 'off'];
-const BANDWIDTH = 'measurementBandwidth';
 
 /**
  * The knobs SoundBase draws beside RBW and point count. An antenna tick box is
@@ -135,24 +132,6 @@ const BANDWIDTH = 'measurementBandwidth';
  * switch 12 V on to an antenna that was never meant to have it.
  */
 const CONTROLS = [
-  {
-    id: BANDWIDTH,
-    type: 'dropdown',
-    label: 'Measurement bandwidth',
-    default: DEFAULT_BANDWIDTH_KHZ,
-    choices: [
-      { id: 25, label: '25 kHz' },
-      { id: 200, label: '200 kHz (experimental)' },
-    ],
-    help:
-      'The width of the filter the AD600 measures through at each 25 kHz ' +
-      'step. This is not the RBW setting above, which sets how far apart ' +
-      'the points of the trace are. 25 kHz is what this plugin has always ' +
-      'used. 200 kHz is a setting the AD600 lists that has not been tried ' +
-      'with this plugin: if the trace looks wrong or does not arrive, go ' +
-      'back to 25 kHz. A change restarts the scan, which takes about half ' +
-      'a minute.',
-  },
   ...ANTENNAS.map((letter) => ({
     id: antennaId(letter),
     type: 'checkbox',
@@ -190,18 +169,8 @@ const listOf = (letters) =>
     : `${letters.slice(0, -1).join(', ')} and ${letters[letters.length - 1]}`;
 
 // What the AD600 reports about itself, as what a user should know about it.
-function conditionsOf(state, { curves, bandwidthKhz }) {
+function conditionsOf(state, curves) {
   const out = [];
-  if (state.bandwidthsKhz && !state.bandwidthsKhz.includes(bandwidthKhz)) {
-    out.push({
-      id: 'bandwidth-not-offered',
-      severity: 'warning',
-      message:
-        `This AD600 does not list a ${bandwidthKhz} kHz measurement bandwidth ` +
-        `(it lists ${state.bandwidthsKhz.join(' and ')} kHz), so the trace may ` +
-        'not be what was asked for. Set Measurement bandwidth back to 25 kHz.',
-    });
-  }
   if (state.overTemperature) {
     out.push({
       id: 'over-temperature',
@@ -450,7 +419,6 @@ class Ad600Adapter {
       rbwHz: isNum(cfg.rbwHz) ? cfg.rbwHz : undefined,
       pointCount: isNum(cfg.pointCount) ? cfg.pointCount : undefined,
       stepHz: isNum(cfg.stepHz) ? cfg.stepHz : undefined,
-      bandwidthKhz: this.controls[BANDWIDTH],
       curves: ANTENNAS.map((_, i) => i + 1).filter(
         (curve) => this.controls[antennaId(ANTENNAS[curve - 1])]
       ),
@@ -471,12 +439,6 @@ class Ad600Adapter {
   // default, which is also what an explicit null asks for.
   #mergeControls(controls) {
     if (!controls || typeof controls !== 'object') return;
-    if (BANDWIDTH in controls) {
-      const wanted = Number(controls[BANDWIDTH]);
-      this.controls[BANDWIDTH] = BANDWIDTHS_KHZ.includes(wanted)
-        ? wanted
-        : DEFAULT_BANDWIDTH_KHZ;
-    }
     for (const letter of ANTENNAS) {
       if (antennaId(letter) in controls)
         this.controls[antennaId(letter)] =
@@ -646,7 +608,7 @@ class Ad600Adapter {
       [
         this.trouble,
         this.filling ? FILLING : null,
-        ...conditionsOf(this.state, this.plan),
+        ...conditionsOf(this.state, this.plan.curves),
       ].filter(Boolean)
     );
   }

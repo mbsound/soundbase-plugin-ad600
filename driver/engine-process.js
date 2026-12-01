@@ -38,7 +38,7 @@ import {
 import os from 'node:os';
 import { delimiter, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ALL_CURVES_MASK, DEFAULT_BANDWIDTH_KHZ } from './device-state.js';
+import { ALL_CURVES_MASK } from './device-state.js';
 
 const ENGINE_DIR = fileURLToPath(new URL('./engine/', import.meta.url));
 const LAUNCHER = join(ENGINE_DIR, 'run_console.py');
@@ -298,7 +298,7 @@ export class EngineRun {
    *   engine: { command: string, args: string[] },
    *   device: { host: string, port: number, cid: string },
    *   local: { name: string, address: string },
-   *   plan: { startKhz: number, stopKhz: number, compression: number, curveMask?: number, bandwidthKhz?: number },
+   *   plan: { startKhz: number, stopKhz: number, compression: number, curveMask?: number },
    *   extraEnv?: Record<string, string>,
    *   onFrame: (curve: number, lo: number, hi: number, amps: number[]) => void,
    *   onMilestone?: (name: string, line: string) => void,
@@ -376,12 +376,6 @@ export class EngineRun {
     // when the scan is of fewer. Decimal: the engine reads it with int().
     if (this.plan.curveMask && this.plan.curveMask !== ALL_CURVES_MASK)
       env.AD600_CURVE_SELECT = String(this.plan.curveMask);
-    // likewise the measurement filter: 25 kHz is what the engine asks for
-    if (
-      this.plan.bandwidthKhz &&
-      this.plan.bandwidthKhz !== DEFAULT_BANDWIDTH_KHZ
-    )
-      env.AD600_RBW_KHZ = String(this.plan.bandwidthKhz);
 
     const child = spawn(
       this.engine.command,
