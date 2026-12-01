@@ -147,21 +147,14 @@ test('open() reports what the device can be asked for', async () => {
     'max-hold',
     'min-hold',
   ]);
-  // the measurement filter, a tick box per antenna, all scanned, and a bias
-  // switch per antenna that does nothing to the device until it is moved
+  // a tick box per antenna, all scanned, and a bias switch per antenna that
+  // does nothing to the device until it is moved
   const ids = caps.controls.map((field) => field.id);
-  const [bandwidth] = caps.controls;
-  assert.equal(bandwidth.default, 25);
-  assert.deepEqual(
-    bandwidth.choices.map((choice) => choice.id),
-    [25, 200]
-  );
   assert.deepEqual(ids, [
-    'measurementBandwidth',
     ...[...'ABCDEF'].map((port) => `antenna${port}`),
     ...[...'ABCDEF'].map((port) => `bias${port}`),
   ]);
-  for (const field of caps.controls.slice(1)) {
+  for (const field of caps.controls) {
     if (field.id.startsWith('antenna')) {
       assert.equal(field.type, 'checkbox');
       assert.equal(field.default, true);
@@ -543,61 +536,6 @@ test('unticking every antenna scans all six: clamped, not rejected', async (t) =
   // a value that is not one of the switch's own is the one that does nothing
   const odd = await configure({ controls: { biasB: 'maybe' } });
   assert.equal(odd.body.controls.biasB, 'keep');
-});
-
-// The filter each measurement is made through. 200 kHz is the device's own
-// second setting; it restarts the scan like any other scan setting, and a
-// unit that does not list it says so.
-test('the measurement bandwidth is 25 or 200 kHz, and re-arms the scan', async (t) => {
-  process.env.SB_AD600_FAKE_FAULTS = 'narrow-only';
-  t.after(async () => {
-    delete process.env.SB_AD600_FAKE_FAULTS;
-    await stopSweep();
-    await configure({ controls: { measurementBandwidth: 25 } });
-  });
-  const applied = await configure({
-    startHz: START_HZ,
-    stopHz: STOP_HZ,
-    rbwHz: RBW_HZ,
-  });
-  assert.equal(applied.body.controls.measurementBandwidth, 25);
-  // clamped to what the device has, not rejected
-  const odd = await configure({ controls: { measurementBandwidth: 100 } });
-  assert.equal(odd.status, 200);
-  assert.equal(odd.body.controls.measurementBandwidth, 25);
-
-  await startSweep();
-  const before = (await trace()).body;
-  assert.equal((await listed()).status.warnings, undefined);
-
-  const wide = await configure({ controls: { measurementBandwidth: 200 } });
-  assert.equal(wide.body.controls.measurementBandwidth, 200);
-  // the trace's own resolution and axis are untouched
-  assert.equal(wide.body.rbwHz, RBW_HZ);
-  assert.equal(wide.body.pointCount, POINT_COUNT);
-  // this pretend unit lists 25 kHz only, and the new session finds that out
-  const device = await until(
-    async () => {
-      const d = await listed();
-      return d.status.warnings?.some((w) => w.id === 'bandwidth-not-offered')
-        ? d
-        : null;
-    },
-    { what: 'the warning that 200 kHz is not offered' }
-  );
-  const [warning] = device.status.warnings;
-  assert.equal(warning.severity, 'warning');
-  assert.match(warning.message, /does not list a 200 kHz/);
-  const after = await until(
-    async () => {
-      const got = await trace();
-      return got.status === 200 && got.body.sweepId > before.sweepId
-        ? got.body
-        : null;
-    },
-    { what: 'a sweep of the re-armed scan' }
-  );
-  assert.equal(after.pointCount, POINT_COUNT);
 });
 
 // The bias switches are the device's, not the scan's. Nothing is written to

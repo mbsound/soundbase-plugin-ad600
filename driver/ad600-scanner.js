@@ -296,9 +296,6 @@ export class Ad600Scanner {
         `${plan.startKhz}–${plan.stopKhz} kHz at ${plan.compression * 25} kHz` +
         (plan.curves?.length < ANTENNAS.length
           ? `, antenna ${plan.curves.map((c) => ANTENNAS[c - 1]).join(', ')}`
-          : '') +
-        (plan.bandwidthKhz > 25
-          ? `, ${plan.bandwidthKhz} kHz measurement bandwidth`
           : '')
     );
     try {

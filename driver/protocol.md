@@ -45,7 +45,6 @@ What to scan:
 | `AD600_RT_COMPRESSION` | delivered resolution ÷ 25 kHz |
 
 | `AD600_CURVE_SELECT` | which antennas: a bit mask in decimal, bit `n` for curve `n`, so 126 is all six and 36 is B and E. Left unset for all six |
-| `AD600_RBW_KHZ` | the measurement filter, 25 or 200 kHz. Left unset for 25 |
 
 And `AD600_EMIT_FRAMES=1`, which turns on the `FRAME` lines below, plus the
 recipe flags in `engine-process.js` (`AD600_OWNER_CLAIM`, `AD600_ARM_ON_STATUS`

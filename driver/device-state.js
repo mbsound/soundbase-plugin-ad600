@@ -57,16 +57,7 @@ export const ADDRESS = {
   serviceFans: 0x01000026, // GENERIC:SERVICE_FANS
   overTemperature: 0x01000028, // GENERIC:OVER_TEMPERATURE
   rfOverload: 0x01301019, // GENERIC_WARNING:RF_OVERLOAD_FAULT
-  supportedBandwidths: 0x01070221, // RF_SCAN_DATA:SUPPORTED_RES_BW, ";200;25"
 };
-
-/**
- * RF_SCAN:SCAN_RESOLUTION_BW, the width of the filter each 25 kHz measurement
- * is made through, in kHz. Not the resolution of the trace: that is the
- * compression (scan-plan.js).
- */
-export const BANDWIDTHS_KHZ = [25, 200];
-export const DEFAULT_BANDWIDTH_KHZ = 25;
 
 /** RF_ANTENNA:MODE */
 export const ANTENNA_MODE = {
@@ -104,8 +95,6 @@ export class DeviceState {
     this.mode = ANTENNAS.map(() => null);
     this.range = ANTENNAS.map(() => null);
     this.curveNames = new Map();
-    /** the measurement bandwidths the device lists, in kHz, or null */
-    this.bandwidthsKhz = null;
     this.rfOverload = null;
     this.overTemperature = null;
     this.serviceFans = null;
@@ -167,15 +156,6 @@ export class DeviceState {
     }
 
     switch (addr) {
-      case ADDRESS.supportedBandwidths: {
-        // a list of numbers behind semicolons; anything else is not one
-        const list = text(bytes);
-        if (!list || !/^(;\d+)+$/.test(list)) return null;
-        const widths = list.split(';').filter(Boolean).map(Number);
-        if (String(this.bandwidthsKhz) === String(widths)) return null;
-        this.bandwidthsKhz = widths;
-        return 'condition';
-      }
       case ADDRESS.rfOverload:
         return put('rfOverload', flag(bytes, length), 'condition');
       case ADDRESS.overTemperature:

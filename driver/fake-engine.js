@@ -42,8 +42,7 @@
 //   SB_AD600_FAKE_BIAS      six of 0 or 1, the bias switches A–F (111111)
 //   SB_AD600_FAKE_FAULTS    any of, comma-separated: overload, hot, fans,
 //                           bias:<A–F> (a bias fault on that port),
-//                           disabled:<A–F> (that antenna is disabled),
-//                           narrow-only (it lists no 200 kHz bandwidth)
+//                           disabled:<A–F> (that antenna is disabled)
 //   SB_AD600_FAKE_WRITES    a file every write it receives is appended to,
 //                           as `<address> <value>` in hexadecimal
 
@@ -117,11 +116,6 @@ function describeDevice() {
   property('GET_REPLY', 0x01000026, [faults.includes('fans') ? 1 : 0]);
   property('GET_REPLY', 0x01000028, [faults.includes('hot') ? 1 : 0]);
   property('GET_REPLY', 0x01301019, [faults.includes('overload') ? 1 : 0]);
-  property(
-    'GET_REPLY',
-    0x01070221,
-    Buffer.from(faults.includes('narrow-only') ? ';25' : ';200;25')
-  );
   const faulted = portsWith('bias');
   const disabled = portsWith('disabled');
   for (let i = 0; i < 6; i += 1) {
@@ -241,10 +235,6 @@ function begin() {
     );
     return;
   }
-  if (Number(env.AD600_RBW_KHZ))
-    say(
-      `STEP/RBW: SCAN_STEP_FREQ → · kHz, SCAN_RESOLUTION_BW → ${env.AD600_RBW_KHZ} kHz`
-    );
   say('✪✪ SCAN-READY gate open — ARM firing');
   if (mode === 'silent') return;
   timer = setInterval(pass, passMs);
