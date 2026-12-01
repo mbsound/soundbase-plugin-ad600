@@ -13,7 +13,24 @@
 // 350 kHz comes back as 154 points and at 100 kHz as 540; 470–616 MHz at
 // 100 kHz as 1460, the last at 615.9 MHz; 470–1000 MHz at 900 kHz as 588.
 //
+// A third setting says which antennas the scan covers (CURVE_SELECT). It does
+// not change where the points are, only how many curves come back, and like
+// the other two it is latched when the scan is armed.
+//
 // Pure functions, no I/O: this is the half of the driver worth unit-testing.
+
+// A fourth is the width of the filter each of those 25 kHz measurements is
+// made through (SCAN_RESOLUTION_BW): 25 kHz, which is what every scan on
+// record used, or 200 kHz, which the device lists and nobody has yet looked
+// at the output of. It is passed on as asked and changes nothing predicted
+// here.
+
+import {
+  BANDWIDTHS_KHZ,
+  DEFAULT_BANDWIDTH_KHZ,
+  curveMask,
+  normalizeCurves,
+} from './device-state.js';
 
 /** The channel plan: frequency index 0 is 174.000 MHz, 25 kHz per index. */
 export const FREQ_BASE_KHZ = 174_000;
@@ -68,9 +85,14 @@ export const RESOLUTIONS_HZ = Array.from(
  * read in order of how explicit they are: `rbwHz`, then `pointCount`, then
  * `stepHz`. With none of them the device's own default applies.
  *
- * @param {{ startHz?: number, stopHz?: number, rbwHz?: number, pointCount?: number, stepHz?: number }} request
+ * `curves` names the antennas to scan, 1 (A) to 6 (F). Absent or empty means
+ * all six. `bandwidthKhz` is the measurement filter, 25 or 200; anything else
+ * is 25.
+ *
+ * @param {{ startHz?: number, stopHz?: number, rbwHz?: number, pointCount?: number, stepHz?: number, curves?: number[], bandwidthKhz?: number }} request
  * @returns {{
  *   startIdx: number, stopIdx: number, compression: number,
+ *   curves: number[], curveMask: number, bandwidthKhz: number,
  *   startKhz: number, stopKhz: number,
  *   startHz: number, stopHz: number, stepHz: number, pointCount: number,
  *   key: string,
@@ -103,6 +125,11 @@ export function planScan(request = {}) {
 
   const pointCount = Math.floor(spanIdx / compression);
   const topIdx = startIdx + (pointCount - 1) * compression;
+  const curves = normalizeCurves(request.curves);
+  const mask = curveMask(curves);
+  const bandwidthKhz = BANDWIDTHS_KHZ.includes(request.bandwidthKhz)
+    ? request.bandwidthKhz
+    : DEFAULT_BANDWIDTH_KHZ;
 
   return {
     startIdx,
@@ -116,7 +143,10 @@ export function planScan(request = {}) {
     stopHz: idxToHz(topIdx),
     stepHz: compressionToHz(compression),
     pointCount,
-    key: `${startIdx}:${stopIdx}:${compression}`,
+    curves,
+    curveMask: mask,
+    bandwidthKhz,
+    key: `${startIdx}:${stopIdx}:${compression}:${mask}:${bandwidthKhz}`,
   };
 }
 

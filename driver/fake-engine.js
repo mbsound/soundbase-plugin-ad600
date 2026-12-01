@@ -33,8 +33,21 @@
 //   corrupt         now and then a tile is garbage (thousands of dBm)
 //
 // SB_AD600_FAKE_TILE is the number of steps a tile spans (300, as observed).
+//
+// Like the real one it scans only the antennas AD600_CURVE_SELECT names, prints
+// what the device says about itself as `DMP GET_REPLY` lines when the session
+// opens, and sends a `set` line from the command file on to the device, which
+// answers a bias switch with a `DMP EVENT`. What the pretend device says:
+//
+//   SB_AD600_FAKE_BIAS      six of 0 or 1, the bias switches A–F (111111)
+//   SB_AD600_FAKE_FAULTS    any of, comma-separated: overload, hot, fans,
+//                           bias:<A–F> (a bias fault on that port),
+//                           disabled:<A–F> (that antenna is disabled),
+//                           narrow-only (it lists no 200 kHz bandwidth)
+//   SB_AD600_FAKE_WRITES    a file every write it receives is appended to,
+//                           as `<address> <value>` in hexadecimal
 
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 
 const [, , secondsArg, commandFile] = process.argv;
 const env = process.env;
@@ -45,7 +58,20 @@ const tileSteps = Number(env.SB_AD600_FAKE_TILE) || 300;
 
 const FREQ_BASE_KHZ = 174_000;
 const IDX_KHZ = 25;
-const CURVES = 6;
+// bit n of the mask is curve n; unset means all six
+const curveMask = Number(env.AD600_CURVE_SELECT) || 0x7e;
+const CURVES = [1, 2, 3, 4, 5, 6].filter((curve) => curveMask & (1 << curve));
+
+const PORTS = 'ABCDEF';
+const BIAS_ADDR = 0x01070470;
+const bias = [...(env.SB_AD600_FAKE_BIAS || '111111').padEnd(6, '1')].map(
+  (c) => c === '1'
+);
+const faults = (env.SB_AD600_FAKE_FAULTS || '').split(',').filter(Boolean);
+const portsWith = (kind) =>
+  faults
+    .filter((fault) => fault.startsWith(`${kind}:`))
+    .map((fault) => PORTS.indexOf(fault.slice(kind.length + 1)));
 
 const startKhz = Number(env.AD600_SCAN_START_KHZ) || 470_000;
 const stopKhz = Number(env.AD600_SCAN_STOP_KHZ) || 1_000_000;
@@ -76,6 +102,57 @@ const chance = () => {
   return seed / 2 ** 31;
 };
 
+// a property value, the way the engine prints every one it decodes
+const property = (kind, addr, bytes) =>
+  say(
+    `DMP ${kind.padEnd(11)} addr=0x${addr.toString(16).padStart(8, '0')}  ` +
+      `val[${bytes.length}]=${Buffer.from(bytes).subarray(0, 16).toString('hex')}`
+  );
+
+// the part of the opening exchange the plugin reads
+function describeDevice() {
+  property('GET_REPLY', 0x01000012, Buffer.from('FOH AD600'));
+  property('GET_REPLY', 0x01000004, [0, 1, 0, 3, 0, 2, 0, 0]);
+  property('GET_REPLY', 0x01000024, [41]);
+  property('GET_REPLY', 0x01000026, [faults.includes('fans') ? 1 : 0]);
+  property('GET_REPLY', 0x01000028, [faults.includes('hot') ? 1 : 0]);
+  property('GET_REPLY', 0x01301019, [faults.includes('overload') ? 1 : 0]);
+  property(
+    'GET_REPLY',
+    0x01070221,
+    Buffer.from(faults.includes('narrow-only') ? ';25' : ';200;25')
+  );
+  const faulted = portsWith('bias');
+  const disabled = portsWith('disabled');
+  for (let i = 0; i < 6; i += 1) {
+    property('GET_REPLY', BIAS_ADDR + i, [bias[i] ? 1 : 0]);
+    property('GET_REPLY', 0x01070480 + i, [faulted.includes(i) ? 1 : 0]);
+    property('GET_REPLY', 0x010704d0 + i, [disabled.includes(i) ? 0 : 2]);
+    property('GET_REPLY', 0x01070440 + i, Buffer.from('470000-1000000'));
+  }
+  // and the odd scan packet the real engine misreads as a property
+  property('EVENT', BIAS_ADDR + 2, [0x52, 0x46, 0x5f, 0x53, 0x43, 0x41, 0x4e]);
+}
+
+// `set <address> <value>`: the device takes it, and reports a bias switch
+function write(addrHex, valueHex = '') {
+  const addr = parseInt(addrHex, 16);
+  const value = Buffer.from(valueHex, 'hex');
+  if (env.SB_AD600_FAKE_WRITES) {
+    try {
+      appendFileSync(env.SB_AD600_FAKE_WRITES, `${addrHex} ${valueHex}\n`);
+    } catch {
+      // nobody is keeping a record
+    }
+  }
+  const port = addr - BIAS_ADDR;
+  if (port >= 0 && port < 6 && value.length === 1) {
+    bias[port] = value[0] === 1;
+    property('EVENT', addr, [value[0]]);
+    process.stdout.write(`BIAS ${PORTS[port]} ${value[0]}\n`);
+  }
+}
+
 let passes = 0;
 let timer = null;
 let leaving = false;
@@ -97,7 +174,7 @@ function pass() {
   passes += 1;
   const transient = passes % 7 === 0;
   const lines = [];
-  for (let curve = 1; curve <= CURVES; curve += 1) {
+  for (const curve of CURVES) {
     tiles.forEach(([first, last], t) => {
       const top = t === tiles.length - 1;
       if (top && mode === 'no-top') return;
@@ -148,6 +225,7 @@ function begin() {
   process.stdout.write(
     '*** JOINED — us=0x8A30 dev=0x0001  key=00 ***\nCONNECTED\n'
   );
+  describeDevice();
   if (mode === 'not-owner') {
     say(
       '⚠️  NOT OWNER (0x0107010f GFAIL) — need boot-first / WWB off; ABORTING arm to avoid poisoning'
@@ -163,12 +241,17 @@ function begin() {
     );
     return;
   }
+  if (Number(env.AD600_RBW_KHZ))
+    say(
+      `STEP/RBW: SCAN_STEP_FREQ → · kHz, SCAN_RESOLUTION_BW → ${env.AD600_RBW_KHZ} kHz`
+    );
   say('✪✪ SCAN-READY gate open — ARM firing');
   if (mode === 'silent') return;
   timer = setInterval(pass, passMs);
 }
 
-// the command file is the control channel: `quit` means leave cleanly
+// the command file is the control channel: `quit` means leave cleanly, and
+// `set` is a write to the device
 let consumed = 0;
 setInterval(() => {
   let text = '';
@@ -179,7 +262,11 @@ setInterval(() => {
   }
   const fresh = text.slice(consumed);
   consumed = text.length;
-  if (fresh.split('\n').some((line) => line.trim() === 'quit')) leave();
+  for (const line of fresh.split('\n')) {
+    const [verb, ...rest] = line.trim().split(/\s+/);
+    if (verb === 'set' && rest.length) write(...rest);
+    if (verb === 'quit') leave();
+  }
 }, 20);
 
 process.on('SIGINT', () => leave());

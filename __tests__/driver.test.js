@@ -26,6 +26,12 @@ import {
 } from '../driver/scan-plan.js';
 import { SweepAssembler } from '../driver/sweep-assembler.js';
 import {
+  ADDRESS,
+  ALL_CURVES_MASK,
+  ANTENNA_MODE,
+  DeviceState,
+} from '../driver/device-state.js';
+import {
   SlpBrowser,
   buildAttrRply,
   buildSrvRqst,
@@ -170,6 +176,41 @@ test('two requests for the same scan make the same plan, so no re-arm', () => {
   });
   assert.equal(a.key, b.key);
   assert.notEqual(a.key, planScan({ startHz: 470e6, stopHz: 616e6 }).key);
+});
+
+test('the antennas asked for are part of the plan, and a different scan', () => {
+  const range = { startHz: 470e6, stopHz: 616e6, rbwHz: 100e3 };
+  const all = planScan(range);
+  assert.deepEqual(all.curves, [1, 2, 3, 4, 5, 6]);
+  assert.equal(all.curveMask, 0x7e, 'bit n is curve n');
+  assert.equal(all.curveMask, ALL_CURVES_MASK);
+
+  const two = planScan({ ...range, curves: [5, 2, 2] });
+  assert.deepEqual(two.curves, [2, 5]);
+  assert.equal(two.curveMask, 0b100100);
+  assert.notEqual(two.key, all.key, 'so the scan is re-armed');
+  // where the points are does not depend on who is listening
+  assert.equal(two.pointCount, all.pointCount);
+  assert.equal(two.stopHz, all.stopHz);
+
+  // a scan of no antenna, or of one the device does not have, is of all six
+  assert.equal(planScan({ ...range, curves: [] }).key, all.key);
+  assert.equal(planScan({ ...range, curves: [0, 7] }).key, all.key);
+});
+
+test('the measurement bandwidth is 25 kHz unless 200 is asked for, and a different scan', () => {
+  const range = { startHz: 470e6, stopHz: 616e6, rbwHz: 100e3 };
+  const narrow = planScan(range);
+  assert.equal(narrow.bandwidthKhz, 25);
+  const wide = planScan({ ...range, bandwidthKhz: 200 });
+  assert.equal(wide.bandwidthKhz, 200);
+  assert.notEqual(wide.key, narrow.key, 'so the scan is re-armed');
+  // the filter is not the spacing: the points are where they were
+  assert.equal(wide.pointCount, narrow.pointCount);
+  assert.equal(wide.stepHz, narrow.stepHz);
+  // the device has two, and anything else is the one it has always used
+  assert.equal(planScan({ ...range, bandwidthKhz: 100 }).key, narrow.key);
+  assert.equal(planScan({ ...range, bandwidthKhz: '200' }).key, narrow.key);
 });
 
 // ---------------------------------------------------------------------------
@@ -363,6 +404,31 @@ test('fewer antennas than expected are settled for, after a wait', () => {
   );
 });
 
+test('a scan of two antennas is whole when those two are', () => {
+  const plan = planScan({
+    startHz: 470e6,
+    stopHz: 616e6,
+    rbwHz: 100e3,
+    curves: [2, 5],
+  });
+  const { sweeps, feed } = assemble(plan);
+  for (const bounds of TILES) feed(2, bounds, -90);
+  assert.equal(sweeps.length, 0, 'antenna E is still to come');
+  // a leftover tile of an antenna this scan was not armed for
+  for (const bounds of TILES) feed(1, bounds, -20);
+  assert.equal(sweeps.length, 0);
+  for (const bounds of TILES) feed(5, bounds, -80);
+  assert.equal(sweeps.length, 1, 'with no wait for the other four');
+  assert.deepEqual(
+    sweeps[0].series.map((s) => s.name),
+    ['B', 'E']
+  );
+  assert.ok(
+    sweeps[0].amplitudesDbm.every((dbm) => dbm === -80),
+    'the strongest of the antennas scanned, and of no other'
+  );
+});
+
 test('a new session starts from an empty picture', () => {
   const { assembler, sweeps, feed } = assemble();
   for (const curve of ALL) for (const bounds of TILES) feed(curve, bounds, -90);
@@ -378,11 +444,71 @@ test('a new session starts from an empty picture', () => {
 });
 
 test('levels are floored and rounded to a tenth of a dB', () => {
-  const plan = planScan({ startHz: 470e6, stopHz: 480e6, rbwHz: 900e3 });
-  const { sweeps, feed } = assemble(plan, { expectedCurves: 1 });
+  const plan = planScan({
+    startHz: 470e6,
+    stopHz: 480e6,
+    rbwHz: 900e3,
+    curves: [1],
+  });
+  const { sweeps, feed } = assemble(plan);
   feed(1, [0, plan.pointCount - 1], (i) => (i === 0 ? -140 : -77.349));
   assert.equal(sweeps[0].amplitudesDbm[0], -130);
   assert.equal(sweeps[0].amplitudesDbm[1], -77.3);
+});
+
+// ---------------------------------------------------------------------------
+// what the device says about itself
+// ---------------------------------------------------------------------------
+
+test('a reported value is kept when it has the shape its property has', () => {
+  const state = new DeviceState();
+  const say = (addr, ...bytes) =>
+    state.update(addr, Buffer.from(bytes), bytes.length);
+
+  assert.equal(say(ADDRESS.antennaBias + 2, 1), 'bias');
+  assert.equal(say(ADDRESS.antennaBias + 2, 1), null, 'nothing changed');
+  assert.deepEqual(state.bias, [null, null, true, null, null, null]);
+  assert.equal(say(ADDRESS.antennaBiasFault + 5, 1), 'condition');
+  assert.equal(state.biasFault[5], true);
+  assert.equal(say(ADDRESS.antennaMode, ANTENNA_MODE.disabled), 'condition');
+  assert.equal(say(ADDRESS.rfOverload, 1), 'condition');
+  assert.equal(say(ADDRESS.rfOverload, 0), 'condition');
+  assert.equal(state.rfOverload, false);
+  assert.equal(say(ADDRESS.temperatureC, 41), 'detail');
+  assert.equal(say(ADDRESS.firmware, 0, 1, 0, 3, 0, 2, 0, 0), 'detail');
+  assert.equal(state.firmware, '1.3.2.0');
+  assert.equal(
+    state.update(ADDRESS.name, Buffer.from('FOH AD600'), 9),
+    'detail'
+  );
+  assert.match(state.describe(), /name "FOH AD600"/);
+  assert.match(state.describe(), /firmware 1\.3\.2\.0/);
+  assert.match(state.describe(), /41 °C/);
+  assert.match(state.describe(), /bias C on/);
+
+  const list = (textValue) =>
+    state.update(
+      ADDRESS.supportedBandwidths,
+      Buffer.from(textValue),
+      textValue.length
+    );
+  assert.equal(list(';200;25'), 'condition');
+  assert.deepEqual(state.bandwidthsKhz, [200, 25]);
+  assert.equal(list(';200;25'), null);
+  assert.equal(list('RF_SCAN'), null, 'not a list');
+  assert.deepEqual(state.bandwidthsKhz, [200, 25]);
+
+  // the engine now and then reads a scan packet as a property
+  assert.equal(say(ADDRESS.antennaBias, 0x52, 0x46, 0x5f), null);
+  assert.equal(say(ADDRESS.antennaBias, 7), null);
+  assert.equal(say(ADDRESS.rfOverload, 0xff), null);
+  assert.equal(say(ADDRESS.antennaMode + 1, 9), null);
+  assert.equal(say(0x01090203, 1), null, 'a property nobody asked about');
+  assert.deepEqual(state.bias, [null, null, true, null, null, null]);
+
+  state.reset();
+  assert.equal(state.bias[2], null, 'a new session knows nothing yet');
+  assert.equal(state.describe(), '');
 });
 
 // ---------------------------------------------------------------------------
@@ -540,6 +666,56 @@ test('an engine run decodes frames, reports milestones and leaves when asked', a
 
 // A component id the device has seen recently is refused as already in use,
 // and a retune reopens the session within seconds.
+test('an engine run scans the antennas of its plan and passes on what the device reports', async (t) => {
+  const plan = planScan({
+    startHz: 470e6,
+    stopHz: 616e6,
+    rbwHz: 350e3,
+    curves: [2, 5],
+    bandwidthKhz: 200,
+  });
+  const curves = new Set();
+  const reported = [];
+  const run = new EngineRun({
+    engine: FAKE,
+    device: DEVICE,
+    local: LOCAL,
+    plan,
+    onFrame: (curve) => curves.add(curve),
+    onProperty: (addr, bytes, length) =>
+      reported.push({ addr, hex: bytes.toString('hex'), length }),
+  });
+  assert.equal(run.write(ADDRESS.antennaBias, [0]), false, 'not started yet');
+  run.start();
+  t.after(() => run.stop());
+  await until(() => curves.size >= 2, { what: 'both antennas' });
+  await delay(100);
+  assert.deepEqual([...curves].sort(), [2, 5]);
+  assert.match(run.recentOutput(), /SCAN_RESOLUTION_BW → 200 kHz/);
+
+  const last = (addr) => reported.filter((r) => r.addr === addr).at(-1);
+  assert.deepEqual(last(ADDRESS.antennaBias + 3), {
+    addr: ADDRESS.antennaBias + 3,
+    hex: '01',
+    length: 1,
+  });
+  assert.equal(last(ADDRESS.temperatureC).hex, '29');
+  assert.equal(
+    Buffer.from(last(ADDRESS.name).hex, 'hex').toString(),
+    'FOH AD600'
+  );
+
+  // a write goes to the device, which reports the switch as it changes
+  assert.equal(run.write(ADDRESS.antennaBias + 3, [0]), true);
+  await until(() => last(ADDRESS.antennaBias + 3).hex === '00', {
+    what: 'the device reporting the bias switch',
+  });
+
+  await run.stop();
+  assert.equal(run.write(ADDRESS.antennaBias + 3, [1]), false, 'it has gone');
+  assert.equal((await run.exited).code, 0);
+});
+
 test('every session goes by a component id of its own', async () => {
   const ids = new Set(Array.from({ length: 200 }, sessionCid));
   assert.equal(ids.size, 200);
@@ -637,6 +813,24 @@ test('the scanner streams, and stopping it ends the session', async (t) => {
   const count = frames.length;
   await delay(150);
   assert.equal(frames.length, count, 'nothing arrives after stop');
+});
+
+test('the scanner writes to the device only in a session that is streaming', async (t) => {
+  const { scanner, statuses } = await scannerWith(t);
+  const reported = [];
+  scanner.onProperty = (addr, bytes) => reported.push([addr, bytes[0]]);
+  assert.equal(scanner.write(ADDRESS.antennaBias, [0]), false, 'not scanning');
+  scanner.start(planScan({ startHz: 470e6, stopHz: 524e6, rbwHz: 350e3 }));
+  assert.equal(scanner.write(ADDRESS.antennaBias, [0]), false, 'not armed yet');
+  await until(() => statuses.includes('streaming'), { what: 'streaming' });
+  assert.equal(scanner.write(ADDRESS.antennaBias, [0]), true);
+  await until(
+    () =>
+      reported.some(([addr, on]) => addr === ADDRESS.antennaBias && on === 0),
+    { what: 'the device reporting the bias switch' }
+  );
+  await scanner.stop();
+  assert.equal(scanner.write(ADDRESS.antennaBias, [1]), false, 'stopped');
 });
 
 test('a refused scan claim is not retried: the scanner waits for a power-cycle', async (t) => {
@@ -811,6 +1005,11 @@ test('the bundled Python engine boots, joins the address it is given, and quits 
     what: `the engine's scan set-up lines (its output:\n${run.recentOutput()})`,
   });
   const output = run.recentOutput();
+  // the launcher took the two FTP-service writes out of the scan set-up
+  assert.match(
+    output,
+    /FTP service left alone: 2 set-up command\(s\) that switch it not sent/
+  );
   const ours = /our CID=([0-9a-f]{32})/.exec(output)?.[1];
   assert.ok(ours, `the engine did not say who it is:\n${output}`);
   assert.ok(join.includes(Buffer.from(ours, 'hex')), 'from our component id');

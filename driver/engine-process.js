@@ -38,6 +38,7 @@ import {
 import os from 'node:os';
 import { delimiter, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ALL_CURVES_MASK, DEFAULT_BANDWIDTH_KHZ } from './device-state.js';
 
 const ENGINE_DIR = fileURLToPath(new URL('./engine/', import.meta.url));
 const LAUNCHER = join(ENGINE_DIR, 'run_console.py');
@@ -283,6 +284,10 @@ const MILESTONES = [
   ['scan-ready', /SCAN-READY gate open|SCAN-READY EVENT 0x01070137/],
   ['no-scan-ready', /NOT firing arm/],
 ];
+// every property value the device reports: an answer to a read, or a change
+// it pushes afterwards (driver/protocol.md, "What it says")
+const PROPERTY =
+  /\bDMP (GET_REPLY|EVENT)\s+addr=0x([0-9a-f]{8})\s+val\[(\d+)\]=([0-9a-f]*)\s*$/;
 // one of these per scan tile or sweep: never worth keeping
 const CHATTER =
   /RF_SCAN_DATA curve=|FIREHOSE EVENT|SWEEP-ID EVENT|SWEEP-STATE EVENT|BIG PACKET|wrapper {3}device reliable-seq/;
@@ -293,13 +298,25 @@ export class EngineRun {
    *   engine: { command: string, args: string[] },
    *   device: { host: string, port: number, cid: string },
    *   local: { name: string, address: string },
-   *   plan: { startKhz: number, stopKhz: number, compression: number },
+   *   plan: { startKhz: number, stopKhz: number, compression: number, curveMask?: number, bandwidthKhz?: number },
    *   extraEnv?: Record<string, string>,
    *   onFrame: (curve: number, lo: number, hi: number, amps: number[]) => void,
    *   onMilestone?: (name: string, line: string) => void,
+   *   onProperty?: (addr: number, bytes: Buffer, length: number) => void,
    * }} options
+   *   `onProperty` gets every property value the device reports: `bytes` is
+   *   the value or, past 16 bytes, the start of it, and `length` its full size.
    */
-  constructor({ engine, device, local, plan, extraEnv, onFrame, onMilestone }) {
+  constructor({
+    engine,
+    device,
+    local,
+    plan,
+    extraEnv,
+    onFrame,
+    onMilestone,
+    onProperty,
+  }) {
     this.engine = engine;
     this.device = device;
     this.local = local;
@@ -307,6 +324,7 @@ export class EngineRun {
     this.extraEnv = extraEnv ?? {};
     this.onFrame = onFrame;
     this.onMilestone = onMilestone ?? (() => {});
+    this.onProperty = onProperty ?? (() => {});
     this.child = null;
     this.lines = [];
     this.stopping = null;
@@ -354,6 +372,16 @@ export class EngineRun {
     };
     if (this.sourcePort !== BASE_SOURCE_PORT)
       env.WWB_SRCPORT = String(this.sourcePort);
+    // All six antennas is what the engine arms by itself, so it is only told
+    // when the scan is of fewer. Decimal: the engine reads it with int().
+    if (this.plan.curveMask && this.plan.curveMask !== ALL_CURVES_MASK)
+      env.AD600_CURVE_SELECT = String(this.plan.curveMask);
+    // likewise the measurement filter: 25 kHz is what the engine asks for
+    if (
+      this.plan.bandwidthKhz &&
+      this.plan.bandwidthKhz !== DEFAULT_BANDWIDTH_KHZ
+    )
+      env.AD600_RBW_KHZ = String(this.plan.bandwidthKhz);
 
     const child = spawn(
       this.engine.command,
@@ -404,6 +432,29 @@ export class EngineRun {
   /** The engine's last few lines, for a log entry explaining a failure. */
   recentOutput() {
     return this.lines.join('\n');
+  }
+
+  /**
+   * Write one device property: a `set` line in the command file, which the
+   * engine sends as it stands. Nothing comes back for a write that worked; a
+   * property the device reports on shows the new value through `onProperty`.
+   *
+   * @param {number} addr
+   * @param {Buffer | number[]} value
+   * @returns {boolean} false when there is no engine to ask
+   */
+  write(addr, value) {
+    if (!this.child || this.stopping) return false;
+    const hex = (n, width) => n.toString(16).padStart(width, '0');
+    try {
+      appendFileSync(
+        this.commandFile,
+        `set ${hex(addr, 8)} ${[...value].map((b) => hex(b, 2)).join('')}\n`
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Ask the engine to leave the session and exit; insist if it does not. */
@@ -477,6 +528,18 @@ export class EngineRun {
       return;
     }
     if (!line.trim() || CHATTER.test(line)) return;
+    const property = PROPERTY.exec(line);
+    if (property) {
+      const [, , addr, length, hex] = property;
+      this.onProperty(
+        parseInt(addr, 16),
+        Buffer.from(hex, 'hex'),
+        Number(length)
+      );
+      // there are a couple of hundred of these as a session opens, and none
+      // of them explains a failure: not kept
+      return;
+    }
     this.lines.push(line.trim());
     if (this.lines.length > KEPT_LINES) this.lines.shift();
     for (const [name, pattern] of MILESTONES)

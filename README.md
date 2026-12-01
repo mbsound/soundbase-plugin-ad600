@@ -43,16 +43,37 @@ An AD600 on the network appears in SoundBase's device picker by itself, as
 | RBW | Picks the delivered resolution: 50 kHz to 900 kHz (the default), in 25 kHz steps. Each point is the peak of everything the device measured across that width. A fine RBW over a wide range is coarsened to keep the trace within 2000 points. |
 | Point count | Not a setting the device has. Without an RBW, the count asked for picks the nearest resolution; the count reported back is what that really gives. |
 | Trace mode | Held by SoundBase, per antenna, from the raw data. |
+| Measurement bandwidth | The width of the filter the AD600 measures through at each 25 kHz step: **25 kHz** (the default, and what every scan so far has used) or **200 kHz (experimental)**. Separate from RBW above, which sets how far apart the trace's points are. 200 kHz is in the device's own list of settings but its output has not been looked at: please report what you see. A change restarts the scan. |
+| Antenna A–F (tick boxes) | Scans only the antennas that are ticked. This is the device's own curve selection, not a filter on the picture: an antenna left out is not scanned, so fewer antennas refresh faster. All six are ticked to begin with, and unticking all of them scans all six. |
+| Antenna A–F bias | The 12 V DC supply on that antenna port. **Leave as set** (the default) does not touch the AD600; **On** and **Off** are written to it once the scan is running, and only if the switch is not already there. |
 
-The trace is the strongest level any antenna saw at each frequency; the six
-antennas are also there individually as curves **A–F**.
+The trace is the strongest level any scanned antenna saw at each frequency;
+the antennas are also there individually as curves **A–F**.
+
+While it scans, the plugin passes on what the AD600 reports about itself:
+
+| Warning | Means |
+|---|---|
+| RF overload | A signal at an antenna input is strong enough to upset the readings. |
+| Antenna bias fault | The DC supply on that port is shorted or overloaded, so an active antenna there is unpowered. |
+| Antenna disabled | An antenna that is ticked here is set to Disabled in the AD600's own antenna settings. |
+| Over temperature, fans | The unit says it is too hot, or that its fans need servicing. |
+| Bandwidth not offered | The measurement bandwidth chosen is not in the list this unit reports. |
+
+The unit's name, firmware version, temperature, bias switches and per-antenna
+settings are written to the plugin log once per session, when the scan starts.
 
 Things that are different from other analyzers:
 
 - **Starting takes 20–30 seconds.** The AD600 wants a paced session handshake
-  and a claim on its scan before it sends anything. Changing the range or the
-  RBW costs the same again: the device fixes its scan settings when a scan is
-  armed, so a change means closing the session and arming a new one.
+  and a claim on its scan before it sends anything. Changing the range, the
+  RBW or which antennas are scanned costs the same again: the device fixes
+  its scan settings when a scan is armed, so a change means closing the
+  session and arming a new one. A bias switch does not: it is written in the
+  session that is running.
+- **The AD600 is only spoken to while it scans.** Bias switches are applied,
+  and its faults are reported, once a sweep has been started — not while the
+  device is merely listed.
 - **A wide range at a fine RBW fills in slowly.** The device sends such a scan
   in pieces, at very uneven rates — the top of the band has been seen to
   arrive a minute after the bottom. No trace is drawn until every antenna has
@@ -86,7 +107,27 @@ In rough order of how much each matters:
    than was asked for is more serious, and means the trace is mislabelled.
 4. **Does a retune survive.** Change the range a few times while sweeping and
    confirm each new session still gets the scan.
-5. **Frequencies outside 470–1000 MHz.** The hardware covers 174 MHz–2 GHz,
+5. **Antenna selection and bias.** Tick two antennas and confirm that only
+   their curves arrive and that the trace refreshes faster; the engine logs
+   `CURVE: CURVE_SELECT → 0x…` when it sends the selection. Its authors saw
+   the device honour that setting; this plugin's use of it has only met the
+   stand-in. Then move one bias switch and confirm the plugin log reports
+   `antenna X bias is on/off` from the device, not just `switching`.
+6. **The 200 kHz measurement bandwidth.** Choose it and compare the trace of
+   a known carrier with the 25 kHz one: the engine logs `STEP/RBW: …
+   SCAN_RESOLUTION_BW → 200 kHz`. What to look for is whether scan data
+   still arrives on the same grid, and whether levels and carrier widths
+   change the way a wider filter should make them.
+7. **The scan still starts without the FTP writes.** The bundled engine no
+   longer switches the AD600's FTP service on and off as it starts a scan
+   (see `driver/engine/README.md`). If a unit will not start scanning, try
+   `AD600_KEEP_FTP_TOGGLE=1` in the plugin's environment before anything
+   else, and report it.
+8. **What the device says about itself.** The log line `AD600: name …,
+   firmware …, … °C, bias …, antenna mode …` is decoded from the device's
+   property map and has never been compared with a real unit's front panel.
+   Check it against one, the firmware version and temperature above all.
+9. **Frequencies outside 470–1000 MHz.** The hardware covers 174 MHz–2 GHz,
    and the web app this engine comes from offers presets across all of it, but
    the engine subscribes to scan data for 470–1000 MHz only and every scan its
    notes record a check of lies inside that. Widening it means finding out
@@ -157,8 +198,18 @@ The guide set the plugin template ships is in [docs/](docs/README.md), and
   AD600 at the same time, and that is the device's rule, not the plugin's.
 - **470–1000 MHz, 50–900 kHz.** What the engine covers and has been validated
   at, not what the hardware can do. 25 kHz does not decode.
-- **Antenna bias is read by the engine and not surfaced.** The engine can
-  switch the 12 V bias too; this plugin offers no control for it.
+- **Antenna selection, bias and the device's own warnings have only met the
+  stand-in.** The engine's authors confirmed on hardware that the device
+  honours the curve selection and the bias switch; the code here that drives
+  them, and the reading of fault and status properties, is tested against the
+  fake engine only.
+- **The 200 kHz measurement bandwidth is untried.** The device lists it and
+  the plugin asks for it when it is chosen, but nobody has looked at what
+  comes back. The step between measurements stays 25 kHz either way. If the
+  device does not list 200 kHz, the plugin warns.
+- **No antenna range, preset or mode settings, no audio monitor, no
+  identify.** The device has all of them; this plugin reads the antenna modes
+  and changes none of it.
 
 ## Where the engine came from
 

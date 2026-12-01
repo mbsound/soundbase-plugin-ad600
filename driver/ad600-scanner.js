@@ -26,6 +26,7 @@
 // turns `onStatus` into warnings and `onFatal` into a failed device.
 
 import { EngineRun } from './engine-process.js';
+import { ANTENNAS } from './device-state.js';
 
 export const DEFAULT_TIMINGS = {
   /** from launch to the device accepting the session */
@@ -73,6 +74,11 @@ export class Ad600Scanner {
      * `blocked` (reason `not-owner` | `join-refused` | `no-scan`), `stopped`
      */
     this.onStatus = null;
+    /**
+     * `(addr, bytes, length)` for every property value the device reports in
+     * the session: see driver/device-state.js
+     */
+    this.onProperty = null;
     /** the device is not there, or the engine cannot run */
     this.onFatal = null;
 
@@ -83,6 +89,21 @@ export class Ad600Scanner {
     this.loop = null;
     this.retunedAt = 0;
     this.wake = null;
+    /** the run that is sending scan data, if one is */
+    this.streamingRun = null;
+  }
+
+  /**
+   * Write a device property in the session that is streaming. Only then: the
+   * exchange that opens a session and arms the scan is paced by the device's
+   * answers, and a write in the middle of it would be one more thing for it
+   * to count.
+   *
+   * @returns {boolean} false when no session is streaming; ask again on the
+   *   next `streaming` status
+   */
+  write(addr, value) {
+    return this.streamingRun?.write(addr, value) ?? false;
   }
 
   /** Begin scanning `plan` and keep scanning until `stop()`. */
@@ -247,10 +268,17 @@ export class Ad600Scanner {
         if (!this.#current(generation) || verdict) return;
         joined = true;
         frames += 1;
-        if (frames === 1) this.#status('streaming');
+        if (frames === 1) {
+          this.streamingRun = run;
+          this.#status('streaming');
+        }
         clearTimeout(stallTimer);
         stallTimer = after(this.timings.stallMs, () => end('streamed'));
         this.onFrame?.(curve, lo, hi, amps);
+      },
+      onProperty: (addr, bytes, length) => {
+        if (!this.#current(generation) || verdict) return;
+        this.onProperty?.(addr, bytes, length);
       },
       onMilestone: (name, line) => {
         this.log('info', `engine: ${line}`);
@@ -265,7 +293,13 @@ export class Ad600Scanner {
     this.log(
       'info',
       `starting a scan session with ${this.device.host}: ` +
-        `${plan.startKhz}–${plan.stopKhz} kHz at ${plan.compression * 25} kHz`
+        `${plan.startKhz}–${plan.stopKhz} kHz at ${plan.compression * 25} kHz` +
+        (plan.curves?.length < ANTENNAS.length
+          ? `, antenna ${plan.curves.map((c) => ANTENNAS[c - 1]).join(', ')}`
+          : '') +
+        (plan.bandwidthKhz > 25
+          ? `, ${plan.bandwidthKhz} kHz measurement bandwidth`
+          : '')
     );
     try {
       run.start();
@@ -283,6 +317,7 @@ export class Ad600Scanner {
     const exit = await run.exited;
     for (const timer of timers) clearTimeout(timer);
     if (this.run === run) this.run = null;
+    if (this.streamingRun === run) this.streamingRun = null;
 
     if (!this.#current(generation)) return { kind: 'superseded' };
     if (exit.error) {

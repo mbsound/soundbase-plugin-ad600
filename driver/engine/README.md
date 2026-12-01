@@ -11,7 +11,7 @@ a child process and reads its output.
 | `ad600_console.py` | [mbsound/AD600-Web-Based-Spectrum-Scan](https://github.com/mbsound/AD600-Web-Based-Spectrum-Scan), unmodified. The whole session: SLP advert, SDT join, association, the scan-ownership claim, the arm, decode, `FRAME` output, clean teardown. This is the program that runs. |
 | `ad600_native.py` | Same repository, unmodified. ACN/SDT/DMP encoding and the cryptography. |
 | `LICENSE` | That repository's licence (MIT), which covers the two files above. |
-| `run_console.py` | Written for this plugin. Starts the console and makes it exit, cleanly, if the plugin dies. |
+| `run_console.py` | Written for this plugin. Starts the console, makes it exit cleanly if the plugin dies, and takes the two FTP-service writes out of its scan set-up before it runs. |
 
 Copied from that repository's `engine/` at commit
 `b0a3cd86d0cf5915a7393ba3f2f8b912c1d70047` ("verified on hardware",
@@ -42,7 +42,8 @@ over it because its changes are the kind only hardware can prompt:
 - it waits longer for the scan claim and the arm (12 s each, up from 3 s and
   6 s), and arms anyway if the device's ready signal is late;
 - it tolerates malformed packets instead of dying on one;
-- it reports antenna bias state, which the plugin currently ignores.
+- it reports antenna bias state, and every other property value the device
+  sends, on stdout, which is where the plugin reads them from.
 
 Not copied from that repository: its Python bridge, supervisor and discovery
 modules and its web server, which `adapter.js` and the JavaScript beside this
@@ -88,6 +89,25 @@ What it writes to the device: the scan configuration block (range, step,
 resolution bandwidth, repeat, curve selection, sweep rate, compression), the
 scan start, two writes to property `0x01010201` that Wireless Workbench also
 makes when it starts a scan, and the release of the scan slot on the way out.
-Everything else it sends is a read or a subscription. It can switch the 12 V
-antenna bias if a `set` line is put in its command file; the plugin never
-writes one. It does not touch firmware.
+Everything else it sends is a read or a subscription. It does not touch
+firmware.
+
+Property `0x01010201` is the device's FTP service switch, by its own property
+map: the two writes turn the service on and, a moment later, off again, as
+Wireless Workbench does around a file transfer this engine never makes. A
+session that ended between the two would leave the service on, and one that
+did not would switch off a service its owner had turned on. **The plugin does
+not send them**: `run_console.py` removes the pair from the console's command
+list in memory before the console starts, leaving the file as it is.
+`AD600_KEEP_FTP_TOGGLE=1` sends them again. A scan that starts without them
+has not yet been seen on hardware; the reason to expect it is that the two
+commands they bracket, which asked the device to prepare the file, were
+already being left out by the console when its authors verified it.
+
+It also writes whatever a `set` line in its command file names. The plugin
+puts one there for one thing only: an antenna's 12 V bias switch
+(`0x01070470`–`0x01070475`), when the user has moved that antenna's bias
+control off "Leave as set". Which antennas are scanned is not a separate
+write: `AD600_CURVE_SELECT` changes the curve selection inside the scan
+configuration block the engine sends anyway, and `AD600_RBW_KHZ` the
+resolution bandwidth in the same block.

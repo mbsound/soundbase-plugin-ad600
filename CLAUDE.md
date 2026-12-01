@@ -52,6 +52,20 @@ are not obvious from the code and are expensive to get wrong.
   device's compression setting in `driver/scan-plan.js`. A change to range or
   resolution is a new session, so `applyConfig` returns at once and the scan
   re-arms behind it — which takes 20–30 seconds on real hardware.
+- **Antennas are a scan setting; bias is a device setting.** The antenna tick
+  boxes become the device's curve selection, which is latched at arm time
+  like the range, so they are part of the plan and a change re-arms. The bias
+  switches are written in the running session through the engine's command
+  file, default to "leave as set", and are asked for once per session: do not
+  make a saved project push bias on to whatever AD600 it is opened against,
+  and do not re-send a switch the device has moved back.
+- **`run_console.py` filters the engine's command list, in memory.** It drops
+  the two writes to the FTP service switch. That is the place for any other
+  change to what the engine sends: the two vendored files stay as they are.
+- **The plugin only knows the device while a scan runs.** There is no session
+  outside a sweep, so faults, bias state and device details come from what
+  the engine prints during one (`driver/device-state.js`), and a value is
+  believed only when it has the declared shape of its property.
 - **The device does not send sweeps.** It sends tiles, out of order, unevenly,
   with some missing and the odd one garbage. `driver/sweep-assembler.js` keeps
   a picture per antenna and reports nothing until it is whole. Do not go back

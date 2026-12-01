@@ -39,6 +39,9 @@ What to scan:
 | `AD600_SCAN_START_KHZ`, `AD600_SCAN_STOP_KHZ` | the range |
 | `AD600_RT_COMPRESSION` | delivered resolution ÷ 25 kHz |
 
+| `AD600_CURVE_SELECT` | which antennas: a bit mask in decimal, bit `n` for curve `n`, so 126 is all six and 36 is B and E. Left unset for all six |
+| `AD600_RBW_KHZ` | the measurement filter, 25 or 200 kHz. Left unset for 25 |
+
 And `AD600_EMIT_FRAMES=1`, which turns on the `FRAME` lines below, plus the
 recipe flags in `engine-process.js` (`AD600_OWNER_CLAIM`, `AD600_ARM_ON_STATUS`
 and the rest), which select the scan-start sequence the engine was validated
@@ -76,8 +79,36 @@ Every other line is for a person, and the driver looks for these in them:
 | `NOT firing arm` | older engines only: it had the slot but the device never armed |
 | `clean disconnect sent` | it released the slot and left the session |
 
+Every property value the device reports, in answer to a read or as a change
+it pushes later, is printed as
+
+```
+DMP GET_REPLY   addr=0x01070470  val[1]=01
+DMP EVENT       addr=0x01301019  val[1]=00
+```
+
+with the address, the value's full length in bytes, and the first 16 bytes of
+it in hexadecimal. The engine's opening exchange reads and subscribes to the
+bias switches, the bias faults, the antenna modes and ranges, the RF overload
+and temperature flags, the unit's name and firmware version, and a good deal
+else, so these lines are where the driver learns all of that
+(`device-state.js`) without sending anything itself. The engine's decoder now
+and then reads a scan packet as one of these, with a random address: a value
+is only believed when it has the shape its property is declared with.
+
 The bundled engine also prints `CONNECTED` once the session is up and
-`BIAS <A-F> <0|1>` for each antenna's 12 V bias state. The driver ignores both.
+`BIAS <A-F> <0|1>` for each antenna's 12 V bias state. The driver ignores
+both; the bias state reaches it through the `DMP` lines above.
+
+## What it is told
+
+Lines appended to the command file, each acted on within a poll:
+
+| Line | Does |
+|---|---|
+| `genfeed` | builds the scan commands and begins. Written before the engine starts |
+| `set <address> <value>` | writes one property: eight hexadecimal digits of address, then the value's bytes in hexadecimal. The driver sends these only once scan data is arriving, because the exchange before that is paced by the device's answers. The one it sends is an antenna bias switch, `set 01070472 01` |
+| `quit` | releases the scan slot and leaves; see below |
 
 The driver does not depend on any of them to recognise a working scan —
 frames arriving is the only proof of that — only to recognise the failures

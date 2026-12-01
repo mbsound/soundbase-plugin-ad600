@@ -14,7 +14,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import { join } from 'node:path';
 import { HANDSHAKE_PREFIX } from '@soundbase/plugin-contract';
 import { freeUdpPort, startFakeAd600 } from '../driver/fake-ad600.js';
 import { FAKE_ENGINE } from '../driver/engine-process.js';
@@ -145,6 +147,33 @@ test('open() reports what the device can be asked for', async () => {
     'max-hold',
     'min-hold',
   ]);
+  // the measurement filter, a tick box per antenna, all scanned, and a bias
+  // switch per antenna that does nothing to the device until it is moved
+  const ids = caps.controls.map((field) => field.id);
+  const [bandwidth] = caps.controls;
+  assert.equal(bandwidth.default, 25);
+  assert.deepEqual(
+    bandwidth.choices.map((choice) => choice.id),
+    [25, 200]
+  );
+  assert.deepEqual(ids, [
+    'measurementBandwidth',
+    ...[...'ABCDEF'].map((port) => `antenna${port}`),
+    ...[...'ABCDEF'].map((port) => `bias${port}`),
+  ]);
+  for (const field of caps.controls.slice(1)) {
+    if (field.id.startsWith('antenna')) {
+      assert.equal(field.type, 'checkbox');
+      assert.equal(field.default, true);
+    } else {
+      assert.equal(field.type, 'dropdown');
+      assert.equal(field.default, 'keep');
+      assert.deepEqual(
+        field.choices.map((choice) => choice.id),
+        ['keep', 'on', 'off']
+      );
+    }
+  }
 });
 
 test('config, start and trace produce a plausible spectrum, one curve per antenna', async (t) => {
@@ -424,6 +453,246 @@ test('a scan held by another controller is a critical warning, not a failure', a
   assert.match(warning.message, /power-cycle/);
 
   // stopping the sweep stops waiting, and the condition goes with it
+  await stopSweep();
+  assert.equal((await listed()).status.warnings, undefined);
+});
+
+// Which antennas are scanned is a setting of the scan, sent to the device when
+// it is armed: the ones left out are not listened to and filtered, they are
+// not scanned at all.
+const ALL_ANTENNAS = Object.fromEntries(
+  [...'ABCDEF'].map((port) => [`antenna${port}`, true])
+);
+
+test('only the antennas that are ticked are scanned', async (t) => {
+  t.after(() => configure({ controls: ALL_ANTENNAS }));
+  const applied = await configure({
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+    rbwHz: RBW_HZ,
+    controls: {
+      antennaA: false,
+      antennaC: false,
+      antennaD: false,
+      antennaF: false,
+    },
+  });
+  assert.equal(applied.status, 200);
+  // merged by id: the two that were not named are still ticked
+  assert.equal(applied.body.controls.antennaA, false);
+  assert.equal(applied.body.controls.antennaB, true);
+  assert.equal(applied.body.controls.antennaE, true);
+  assert.equal(applied.body.controls.biasA, 'keep');
+  assert.equal(applied.body.pointCount, POINT_COUNT);
+
+  await startSweep();
+  t.after(stopSweep);
+  const two = await until(
+    async () => {
+      const got = await trace();
+      return got.status === 200 && got.body.series?.length === 2
+        ? got.body
+        : null;
+    },
+    { what: 'a trace of two antennas' }
+  );
+  assert.deepEqual(
+    two.series.map((s) => s.name),
+    ['B', 'E']
+  );
+  for (const i of [0, 139, POINT_COUNT - 1]) {
+    assert.equal(
+      two.amplitudesDbm[i],
+      Math.max(...two.series.map((s) => s.amplitudesDbm[i]))
+    );
+  }
+
+  // ticking another one while sweeping re-arms the scan with it
+  const three = await configure({ controls: { antennaF: true } });
+  assert.equal(three.body.controls.antennaF, true);
+  assert.equal(three.body.controls.antennaA, false);
+  const widened = await until(
+    async () => {
+      const got = await trace();
+      return got.status === 200 && got.body.series?.length === 3
+        ? got.body
+        : null;
+    },
+    { what: 'a trace of three antennas' }
+  );
+  assert.deepEqual(
+    widened.series.map((s) => s.name),
+    ['B', 'E', 'F']
+  );
+});
+
+test('unticking every antenna scans all six: clamped, not rejected', async (t) => {
+  t.after(() => configure({ controls: ALL_ANTENNAS }));
+  const none = await configure({
+    controls: Object.fromEntries(
+      [...'ABCDEF'].map((port) => [`antenna${port}`, false])
+    ),
+  });
+  assert.equal(none.status, 200);
+  for (const port of 'ABCDEF')
+    assert.equal(none.body.controls[`antenna${port}`], true);
+  // and null is "the default", not an erasure
+  const reset = await configure({ controls: { antennaB: null, biasB: null } });
+  assert.equal(reset.body.controls.antennaB, true);
+  assert.equal(reset.body.controls.biasB, 'keep');
+  // a value that is not one of the switch's own is the one that does nothing
+  const odd = await configure({ controls: { biasB: 'maybe' } });
+  assert.equal(odd.body.controls.biasB, 'keep');
+});
+
+// The filter each measurement is made through. 200 kHz is the device's own
+// second setting; it restarts the scan like any other scan setting, and a
+// unit that does not list it says so.
+test('the measurement bandwidth is 25 or 200 kHz, and re-arms the scan', async (t) => {
+  process.env.SB_AD600_FAKE_FAULTS = 'narrow-only';
+  t.after(async () => {
+    delete process.env.SB_AD600_FAKE_FAULTS;
+    await stopSweep();
+    await configure({ controls: { measurementBandwidth: 25 } });
+  });
+  const applied = await configure({
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+    rbwHz: RBW_HZ,
+  });
+  assert.equal(applied.body.controls.measurementBandwidth, 25);
+  // clamped to what the device has, not rejected
+  const odd = await configure({ controls: { measurementBandwidth: 100 } });
+  assert.equal(odd.status, 200);
+  assert.equal(odd.body.controls.measurementBandwidth, 25);
+
+  await startSweep();
+  const before = (await trace()).body;
+  assert.equal((await listed()).status.warnings, undefined);
+
+  const wide = await configure({ controls: { measurementBandwidth: 200 } });
+  assert.equal(wide.body.controls.measurementBandwidth, 200);
+  // the trace's own resolution and axis are untouched
+  assert.equal(wide.body.rbwHz, RBW_HZ);
+  assert.equal(wide.body.pointCount, POINT_COUNT);
+  // this pretend unit lists 25 kHz only, and the new session finds that out
+  const device = await until(
+    async () => {
+      const d = await listed();
+      return d.status.warnings?.some((w) => w.id === 'bandwidth-not-offered')
+        ? d
+        : null;
+    },
+    { what: 'the warning that 200 kHz is not offered' }
+  );
+  const [warning] = device.status.warnings;
+  assert.equal(warning.severity, 'warning');
+  assert.match(warning.message, /does not list a 200 kHz/);
+  const after = await until(
+    async () => {
+      const got = await trace();
+      return got.status === 200 && got.body.sweepId > before.sweepId
+        ? got.body
+        : null;
+    },
+    { what: 'a sweep of the re-armed scan' }
+  );
+  assert.equal(after.pointCount, POINT_COUNT);
+});
+
+// The bias switches are the device's, not the scan's. Nothing is written to
+// the AD600 for a switch left alone, and one that already is where it was
+// asked to be is not written either.
+test('a bias switch is written once the scan is running, and only if it has to move', async (t) => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'ad600-writes-'));
+  const record = join(dir, 'writes.txt');
+  process.env.SB_AD600_FAKE_WRITES = record;
+  // the pretend device has A–C on and D–F off
+  process.env.SB_AD600_FAKE_BIAS = '111000';
+  const leaveAlone = Object.fromEntries(
+    [...'ABCDEF'].map((port) => [`bias${port}`, 'keep'])
+  );
+  t.after(async () => {
+    await stopSweep();
+    await configure({ controls: leaveAlone });
+    delete process.env.SB_AD600_FAKE_WRITES;
+    delete process.env.SB_AD600_FAKE_BIAS;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const writes = () =>
+    existsSync(record)
+      ? readFileSync(record, 'utf8').trim().split('\n').filter(Boolean)
+      : [];
+
+  const applied = await configure({
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+    rbwHz: RBW_HZ,
+    // C off (it is on), D on (it is off), A on (it already is)
+    controls: { biasC: 'off', biasD: 'on', biasA: 'on' },
+  });
+  assert.equal(applied.body.controls.biasC, 'off');
+  assert.equal(applied.body.controls.biasD, 'on');
+  assert.equal(applied.body.controls.biasB, 'keep');
+  assert.deepEqual(writes(), [], 'nothing before the scan is running');
+
+  await startSweep();
+  await until(() => writes().length >= 2, { what: 'the two bias writes' });
+  await trace();
+  assert.deepEqual(writes().sort(), ['01070472 00', '01070473 01']);
+
+  // moved while the scan runs: written at once, with no new session
+  const before = (await trace()).body.sweepId;
+  await configure({ controls: { biasE: 'on' } });
+  await until(() => writes().length >= 3, { what: 'the third bias write' });
+  assert.equal(writes().at(-1), '01070474 01');
+  const after = await trace();
+  assert.ok(after.body.sweepId >= before, 'the scan was not re-armed');
+  await delay(200);
+  assert.equal(writes().length, 3, 'and each is asked for once');
+});
+
+// What the AD600 reports about itself while it scans is passed on when it is
+// something the person looking at the trace should know.
+test('faults the AD600 reports are warnings while the scan runs', async (t) => {
+  process.env.SB_AD600_FAKE_FAULTS = 'overload,bias:C,disabled:B,disabled:E';
+  t.after(async () => {
+    delete process.env.SB_AD600_FAKE_FAULTS;
+    await stopSweep();
+    await configure({ controls: ALL_ANTENNAS });
+  });
+  await configure({
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+    rbwHz: RBW_HZ,
+    // E is disabled on the device too, but it is not being scanned
+    controls: { antennaE: false },
+  });
+  await startSweep();
+
+  const device = await until(
+    async () => {
+      const d = await listed();
+      return d.status.warnings?.length >= 3 ? d : null;
+    },
+    { what: 'the device warnings' }
+  );
+  assert.equal(device.status.status, 'ok');
+  const byId = Object.fromEntries(device.status.warnings.map((w) => [w.id, w]));
+  assert.deepEqual(Object.keys(byId).sort(), [
+    'antenna-bias-fault',
+    'antenna-disabled',
+    'rf-overload',
+  ]);
+  assert.equal(byId['rf-overload'].severity, 'warning');
+  assert.match(byId['antenna-bias-fault'].message, /antenna C,/);
+  assert.equal(byId['antenna-disabled'].severity, 'info');
+  assert.match(byId['antenna-disabled'].message, /^Antenna B is /);
+  for (const warning of device.status.warnings)
+    assert.ok(warning.message.length <= 500);
+  // the trace still arrives: none of these stops the scan
+  assert.equal((await trace()).status, 200);
+
   await stopSweep();
   assert.equal((await listed()).status.warnings, undefined);
 });

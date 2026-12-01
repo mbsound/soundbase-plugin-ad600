@@ -12,7 +12,8 @@
 // there is, is a picture of the band per antenna that each tile refreshes a
 // slice of. Nothing is reported until every antenna has every point of that
 // picture; from then on, each tile that arrives is reported as the picture
-// with its slice replaced. A point is never invented and a hole is never
+// with its slice replaced. "Every antenna" is every antenna the scan was armed
+// for: a scan of two antennas is whole when those two are. A point is never invented and a hole is never
 // padded: an incomplete picture is not a sweep.
 //
 // The plan says where the points are: the step is the compression that was
@@ -41,10 +42,12 @@ export class SweepAssembler {
    *   curveGraceMs?: number,
    *   onSweep: (sweep: { grid: { lo: number, top: number, step: number }, amplitudesDbm: number[], series: Array<{ name: string, amplitudesDbm: number[] }> }) => void,
    * }} options
-   *   `curveGraceMs` is how long to wait for `expectedCurves` antennas before
-   *   settling for the ones that are streaming.
+   *   `curveGraceMs` is how long to wait for the antennas the scan covers
+   *   before settling for the ones that are streaming. `expectedCurves` is
+   *   how many that is for a plan that does not say (`plan.curves`).
    */
   constructor({ expectedCurves = 6, curveGraceMs = 10_000, onSweep }) {
+    this.defaultCurves = expectedCurves;
     this.expectedCurves = expectedCurves;
     this.curveGraceMs = curveGraceMs;
     this.onSweep = onSweep;
@@ -54,9 +57,13 @@ export class SweepAssembler {
   /**
    * Forget the picture, ready for a new session or a different scan.
    *
-   * @param {{ startIdx: number, stopIdx: number, compression: number, pointCount: number } | null} plan
+   * @param {{ startIdx: number, stopIdx: number, compression: number, pointCount: number, curves?: number[] } | null} plan
    */
   reset(plan) {
+    // the antennas this scan was armed for; a tile of any other is a
+    // leftover of the session before, and has no place in this picture
+    this.wanted = plan?.curves ? new Set(plan.curves) : null;
+    this.expectedCurves = this.wanted?.size ?? this.defaultCurves;
     this.base = plan?.startIdx ?? 0;
     this.step = plan?.compression ?? 0;
     // every bin the range could hold, in case the device sends more than predicted
@@ -90,6 +97,7 @@ export class SweepAssembler {
   feed(curve, lo, hi, amps, now = Date.now()) {
     const n = amps.length;
     if (n === 0 || !this.step) return;
+    if (this.wanted && !this.wanted.has(curve)) return;
     for (let k = 0; k < n; k += 1) {
       const dbm = amps[k];
       if (!(dbm > SANE_MIN_DBM && dbm <= SANE_MAX_DBM)) {
