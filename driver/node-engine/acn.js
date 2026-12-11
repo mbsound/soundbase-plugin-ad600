@@ -241,8 +241,7 @@ export function buildJoinAccept(
         leaderCid,
         u16(leaderChan),
         u16(mid),
-        Buffer.alloc(2),
-        u16(relSeq),
+        u32(relSeq),
         u16(recipChan),
       ])
     )

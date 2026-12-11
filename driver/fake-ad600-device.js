@@ -97,6 +97,10 @@ export async function startFakeDevice({
   let totalSeq = chan + 1;
   let relSeq = chan;
   let firstRel = null;
+  // the controller's counters as last seen, 32-bit; a packet from before them is from the past
+  let peerTotal = null;
+  let peerRel = null;
+  let stale = 0;
   let rxPos = 0;
   const txNonce = randomBytes(8);
   let txPos = 0;
@@ -122,8 +126,8 @@ export async function startFakeDevice({
   };
   const sendReliable = (blocks) => {
     const total = totalSeq;
-    totalSeq = (totalSeq + 1) & 0xffff;
-    relSeq = (relSeq + 1) & 0xffff;
+    totalSeq = (totalSeq + 1) >>> 0;
+    relSeq = (relSeq + 1) >>> 0;
     firstRel ??= relSeq;
     send(buildWrapper(cid, chan, total, relSeq, firstRel, blocks, true));
   };
@@ -287,10 +291,26 @@ export async function startFakeDevice({
     const wrapper = parseWrapper(vdata);
     if (!wrapper) return;
     const reliable = vector === SDT.RELIABLE;
+    // The counters are 32-bit and only ever go up. A wrapper whose total sequence is not newer
+    // than the last one, or a reliable one whose sequence is not newer, is from the past and is
+    // dropped: what the AD600 does when a controller wraps its counters at 16 bits.
+    const newer = (a, b) => ((a - b) >>> 0) - 1 < 0x7fffffff;
+    if (peerTotal !== null && !newer(wrapper.total, peerTotal)) {
+      stale += 1;
+      return;
+    }
+    peerTotal = wrapper.total;
+    if (reliable) {
+      if (peerRel !== null && !newer(wrapper.rel, peerRel)) {
+        stale += 1;
+        return;
+      }
+      peerRel = wrapper.rel;
+    }
     const entry = {
       reliable,
-      rel: (wrapper.rel - peerChan) & 0xffff,
-      oldest: (wrapper.oldest - peerChan) & 0xffff,
+      rel: (wrapper.rel - peerChan) >>> 0,
+      oldest: (wrapper.oldest - peerChan) >>> 0,
       trailer: vdata.subarray(14, 20).toString('hex'),
       blocks: [],
     };
@@ -352,7 +372,7 @@ export async function startFakeDevice({
             cid,
             peerCid,
             peerChan,
-            vdata.readUInt32BE(26) & 0xffff,
+            vdata.readUInt32BE(26),
             chan
           )
         );
@@ -373,6 +393,13 @@ export async function startFakeDevice({
     port: socket.address().port,
     cid: cid.toString('hex'),
     received,
+    /** packets dropped as being from the past, and the controller's newest total sequence */
+    get stale() {
+      return stale;
+    },
+    get peerTotal() {
+      return peerTotal;
+    },
     /** what the controller sent reliably: the part two engines must agree on */
     get transcript() {
       return received.filter((entry) => entry.reliable !== false);

@@ -197,8 +197,11 @@ export class ScanSession {
     // a high channel number
     this.ourChan = channel || 0x8000 | (randomBytes(1)[0] << 4);
     this.deviceChan = null;
-    this.totalSeq = (this.ourChan + 1) & 0xffff;
-    this.relSeq = this.ourChan & 0xffff;
+    // SDT transport counters (reliable base == chan). They are 32-bit on the wire and run on
+    // past 0xffff: a counter that wraps back to 0 there looks to the device like a packet from
+    // the distant past, and it stops answering
+    this.totalSeq = this.ourChan + 1;
+    this.relSeq = this.ourChan;
     this.firstRelSeq = null;
     this.firstRel = true;
     this.unacked = new Map();
@@ -355,8 +358,8 @@ export class ScanSession {
 
   #sendReliable(blocks) {
     const total = this.totalSeq;
-    this.totalSeq = (this.totalSeq + 1) & 0xffff;
-    this.relSeq = (this.relSeq + 1) & 0xffff;
+    this.totalSeq = (this.totalSeq + 1) >>> 0;
+    this.relSeq = (this.relSeq + 1) >>> 0;
     this.firstRelSeq ??= this.relSeq;
     const trailer = this.firstRel ? TRAILER.FIRST : TRAILER.PLAIN;
     this.firstRel = false;
@@ -377,7 +380,7 @@ export class ScanSession {
 
   #sendUnreliable(blocks) {
     const total = this.totalSeq;
-    this.totalSeq = (this.totalSeq + 1) & 0xffff;
+    this.totalSeq = (this.totalSeq + 1) >>> 0;
     this.unreliableCount += 1;
     // once scan data is flowing, every third asks the device to acknowledge us
     const trailer =
@@ -501,7 +504,7 @@ export class ScanSession {
     } else if (vector === SDT.JOIN) {
       // the device joining our session in return
       this.deviceChan = vdata.readUInt16BE(18);
-      const relSeq = vdata.readUInt32BE(26) & 0xffff;
+      const relSeq = vdata.readUInt32BE(26);
       this.deviceRel = relSeq;
       if (!this.sentAccept) {
         this.#send(
@@ -523,7 +526,7 @@ export class ScanSession {
       const wrapper = parseWrapper(vdata);
       if (!wrapper) return;
       if (vector === SDT.RELIABLE) {
-        this.deviceRel = wrapper.rel & 0xffff;
+        this.deviceRel = wrapper.rel >>> 0;
         this.#onManagement(wrapper.blocks);
         this.#ackDevice();
         this.lastKeepalive = now;
@@ -537,15 +540,15 @@ export class ScanSession {
         }
       }
     } else if (vector === SDT.NAK) {
-      const missed = vdata.length >= 24 ? vdata.readUInt16BE(22) : null;
+      const missed = vdata.length >= 24 ? vdata.readUInt32BE(20) : null;
       this.print(`← NAK missed=0x${hex(missed ?? 0, 4)}`);
       if (missed === null) return;
       const again = [...this.unacked.keys()]
-        .filter((seq) => ((seq - missed) & 0xffff) < 0x8000)
-        .sort((a, b) => ((a - missed) & 0xffff) - ((b - missed) & 0xffff));
+        .filter((seq) => ((seq - missed) >>> 0) < 0x80000000)
+        .sort((a, b) => ((a - missed) >>> 0) - ((b - missed) >>> 0));
       for (const seq of again) {
         const total = this.totalSeq;
-        this.totalSeq = (this.totalSeq + 1) & 0xffff;
+        this.totalSeq = (this.totalSeq + 1) >>> 0;
         this.#send(
           buildWrapper(
             this.cid,
@@ -583,7 +586,7 @@ export class ScanSession {
   #onManagement(blocks) {
     for (const { payload } of blocks) {
       if (payload[0] === 0x70 && payload.length >= 7 && payload[2] === 0x0e)
-        this.#onAck(payload.readUInt16BE(payload.length - 2));
+        this.#onAck(payload.readUInt32BE(payload.length - 4));
       const forDmp =
         payload.length >= 7 && payload.readUInt32BE(3) === PROTO_DMP;
       if (
@@ -618,8 +621,7 @@ export class ScanSession {
 
   #onAck(ackSeq) {
     for (const seq of [...this.unacked.keys()])
-      if (((seq - ackSeq) & 0xffff) === 0 || ((ackSeq - seq) & 0xffff) < 0x8000)
-        this.unacked.delete(seq);
+      if (((ackSeq - seq) >>> 0) < 0x80000000) this.unacked.delete(seq);
   }
 
   #completeJoin() {

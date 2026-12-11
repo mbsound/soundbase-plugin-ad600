@@ -426,3 +426,64 @@ test('the driver and the engine turn a pretend AD600 into sweeps', async (t) => 
   assert.equal(statuses.at(-1), 'stopped');
   assert.deepEqual(fatals, []);
 });
+
+test('a session outlives its sequence counters passing 0xffff', async (t) => {
+  // The counters are 32-bit on the wire. A session whose channel is near the
+  // top of the 16-bit range reaches 0xffff within its first packets; it has
+  // to carry on to 0x10000, not wrap to 0, or the device drops it as a packet
+  // from the past. A real session gets there after about 30,000 packets,
+  // eight to ten minutes into a scan.
+  const device = await startFakeDevice();
+  const engine = await resolveEngine({}, {});
+  const plan = planScan({
+    startHz: 470e6,
+    stopHz: 616e6,
+    rbwHz: 350e3,
+    curves: [2, 5],
+  });
+  let sweeps = 0;
+  const assembler = new SweepAssembler({ onSweep: () => (sweeps += 1) });
+  assembler.reset(plan);
+  const statuses = [];
+  const fatals = [];
+  const previous = { ...process.env };
+  Object.assign(process.env, {
+    AD600_NO_ADVERT: '1',
+    AD600_PRIME_SECONDS: '0.3',
+    AD600_CHANNEL: 'fff0',
+  });
+  const scanner = new Ad600Scanner({
+    engine,
+    device: { host: device.host, port: device.port, cid: device.cid },
+    local: { name: 'lo0', address: '127.0.0.1' },
+    discovery: { hold: () => () => {}, isPresent: () => null },
+    timings: { backoffMs: 50, settleMs: 50, quietMs: 50 },
+  });
+  scanner.onFrame = (...frame) => assembler.feed(...frame);
+  scanner.onStatus = (status) => statuses.push(status.state);
+  scanner.onFatal = (failure) => fatals.push(failure);
+  t.after(async () => {
+    await scanner.stop();
+    await device.close();
+    for (const key of ['AD600_NO_ADVERT', 'AD600_PRIME_SECONDS', 'AD600_CHANNEL'])
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+  });
+
+  scanner.start(plan);
+  const settle = async (done, what) => {
+    const deadline = Date.now() + 20_000;
+    while (!done()) {
+      assert.deepEqual(fatals, []);
+      assert.ok(Date.now() < deadline, what);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  await settle(() => sweeps > 0, 'a sweep arrived');
+  // the device has seen the counter run on past 0xffff, and the session is still the one
+  await settle(() => device.peerTotal > 0x10000 + 32, 'the counter ran on past 0xffff');
+  const after = sweeps;
+  await settle(() => sweeps >= after + 2, 'sweeps kept coming on the far side');
+  assert.equal(device.stale, 0, 'the device saw no packet from the past');
+  assert.ok(!statuses.includes('reconnecting'), `no restart: ${statuses.join(' ')}`);
+});
