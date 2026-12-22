@@ -58,6 +58,53 @@ export function parseAttrRply(datagram) {
   );
 }
 
+/**
+ * Every record in an AttrRply. An AD610 access point answers for itself and for each portable
+ * it proxies in one datagram, each record starting with its own `(cid=…)`; a device answers
+ * with one record. Returns a list of attribute maps.
+ */
+export function parseAttrRplies(datagram) {
+  if (datagram.length < 16 || datagram[0] !== 0x02 || datagram[1] !== 0x07) return [];
+  let offset = 14 + datagram.readUInt16BE(12);
+  if (offset + 4 > datagram.length) return [];
+  if (datagram.readUInt16BE(offset) !== 0) return [];
+  const length = datagram.readUInt16BE(offset + 2);
+  offset += 4;
+  const text = datagram.subarray(offset, offset + length).toString('utf8');
+  const parts = text.split(/(?=\(cid=)/i).filter((part) => /^\(cid=/i.test(part));
+  if (parts.length < 2) return [parseAttributes(text)];
+  return parts.map(parseAttributes);
+}
+
+const endpointOf = (attrs, sender) => {
+  const sdt = /esta\.sdt\/(\d+\.\d+\.\d+\.\d+):(\d+)/.exec(attrs['csl-esta.dmp'] ?? '');
+  const host = sdt?.[1] ?? sender;
+  return host ? { host, port: sdt ? Number(sdt[2]) : DEFAULT_DEVICE_PORT } : null;
+};
+
+/** Advert attributes → the AD610 access point they describe, or null. The model tag, never the editable name. */
+export function gatewayFromAttributes(attrs, sender) {
+  if (!attrs || !/^(?:shure\s+)?ad610$/i.test((attrs['acn-fctn'] ?? '').trim())) return null;
+  const cid = hexOnly(attrs.cid).toLowerCase();
+  if (cid.length !== 32) return null;
+  const endpoint = endpointOf(attrs, sender);
+  if (!endpoint) return null;
+  return { ...endpoint, cid, model: 'AD610', name: attrs['acn-uacn'] || 'AD610' };
+}
+
+const PORTABLE = /^(?:shure\s+)?(ADXR|ADX1M|ADX1S|ADX1|ADX2FD|ADX2|ADX3|AD3|AD1|AD2)(?=$|[\s_-])/i;
+
+/** Advert attributes → a portable an access point proxies (a pack or a transmitter), or null. */
+export function portableFromAttributes(attrs, sender) {
+  const model = PORTABLE.exec((attrs?.['acn-fctn'] ?? '').trim())?.[1]?.toUpperCase();
+  if (!model) return null;
+  const cid = hexOnly(attrs.cid).toLowerCase();
+  if (cid.length !== 32) return null;
+  const endpoint = endpointOf(attrs, sender);
+  if (!endpoint) return null;
+  return { ...endpoint, cid, model, fctn: (attrs['acn-fctn'] ?? '').trim(), name: attrs['acn-uacn'] || '' };
+}
+
 /** Advert attributes → the AD600 they describe, or null if they describe something else. */
 export function deviceFromAttributes(attrs, sender) {
   if (!attrs) return null;
@@ -154,6 +201,8 @@ export class SlpBrowser {
     this.socket = null;
     this.joined = new Set();
     this.seen = new Map(); // host -> { ...device, at }
+    this.gateways = new Map(); // host -> { ...access point, at }
+    this.portables = new Map(); // access point host -> Map(cid -> { ...portable, at })
     this.waiters = new Set();
     this.holds = 0;
     this.touchedAt = 0;
@@ -184,6 +233,39 @@ export class SlpBrowser {
   devices() {
     const cutoff = Date.now() - this.listedMs;
     return [...this.seen.values()].filter((d) => d.at >= cutoff);
+  }
+
+  /** AD610 access points heard from recently. */
+  gatewayList() {
+    const cutoff = Date.now() - this.listedMs;
+    return [...this.gateways.values()].filter((d) => d.at >= cutoff);
+  }
+
+  /** The portables an access point advertised recently, in the order first heard. */
+  portablesOf(host) {
+    const cutoff = Date.now() - this.listedMs;
+    return [...(this.portables.get(host)?.values() ?? [])].filter((p) => p.at >= cutoff);
+  }
+
+  /** The access point at `host`, waiting up to `timeoutMs` for it to advertise. */
+  async findGateway(host, timeoutMs) {
+    const release = this.hold();
+    try {
+      const fresh = this.gateways.get(host);
+      if (fresh && Date.now() - fresh.at < this.listedMs) return fresh;
+      return await new Promise((resolve) => {
+        const waiter = { host, gateway: true, resolve: null };
+        const timer = setTimeout(() => waiter.resolve(null), timeoutMs);
+        waiter.resolve = (device) => {
+          clearTimeout(timer);
+          this.waiters.delete(waiter);
+          resolve(device);
+        };
+        this.waiters.add(waiter);
+      });
+    } finally {
+      release();
+    }
   }
 
   /**
@@ -225,6 +307,8 @@ export class SlpBrowser {
     this.socket = null;
     this.usable = false;
     this.joined.clear();
+    this.gateways.clear();
+    this.portables.clear();
     try {
       socket?.close();
     } catch {
@@ -294,17 +378,36 @@ export class SlpBrowser {
   }
 
   #onDatagram(datagram, sender) {
-    let device = null;
+    let records = [];
     try {
-      device = deviceFromAttributes(parseAttrRply(datagram), sender.address);
+      records = parseAttrRplies(datagram);
     } catch {
       // not ours to understand
     }
-    if (!device) return;
-    const record = { ...device, at: Date.now() };
-    this.seen.set(device.host, record);
-    for (const waiter of [...this.waiters])
-      if (waiter.host === device.host) waiter.resolve(record);
+    const now = Date.now();
+    for (const attrs of records) {
+      const device = deviceFromAttributes(attrs, sender.address);
+      if (device) {
+        const record = { ...device, at: now };
+        this.seen.set(device.host, record);
+        for (const waiter of [...this.waiters]) if (!waiter.gateway && waiter.host === device.host) waiter.resolve(record);
+        continue;
+      }
+      const gateway = gatewayFromAttributes(attrs, sender.address);
+      if (gateway) {
+        const record = { ...gateway, at: now };
+        this.gateways.set(gateway.host, record);
+        for (const waiter of [...this.waiters]) if (waiter.gateway && waiter.host === gateway.host) waiter.resolve(record);
+        continue;
+      }
+      const portable = portableFromAttributes(attrs, sender.address);
+      if (portable) {
+        if (!this.portables.has(portable.host)) this.portables.set(portable.host, new Map());
+        const list = this.portables.get(portable.host);
+        const known = list.get(portable.cid);
+        list.set(portable.cid, { ...portable, at: now, since: known?.since ?? now });
+      }
+    }
   }
 }
 
@@ -327,6 +430,20 @@ export class StaticDiscovery {
     return this.devices().find((d) => d.host === host) ?? null;
   }
   close() {}
+
+  /** Mock mode has no access points. */
+  gatewayList() {
+    return [];
+  }
+
+  portablesOf() {
+    return [];
+  }
+
+  async findGateway() {
+    return null;
+  }
+
 }
 
 const ipv4ToInt = (address) =>

@@ -39,6 +39,16 @@ are not obvious from the code and are expensive to get wrong.
 - **The protocol lives in a child process**, `driver/node-engine/`: one scan
   session with the device, in Node. `driver/protocol.md` is the driver's
   contract with it.
+- **The AD610 access point is a second product**, a monitored device rather
+  than an analyzer: `driver/acn/` is a plain-DMP ACN session (protocol 2 in
+  the clear, a committed SET answered by the unit, the unit's own declaration
+  answered on its channel, a leave naming its channel and our member number),
+  `driver/ad610/` the property map, driver and card adapter, and
+  `driver/fake-ad610.js` the unit with no hardware. Discovery (`driver/slp.js`)
+  reads an access point's multi-record advert: its own record and one per
+  portable it proxies, each with its own component id and port at the access
+  point's address. Device ids stay `net:<ip>`; an AD600 and an AD610 never
+  share one.
 - **What the engine sends must not change by accident.**
   `__tests__/node-engine.test.js` holds it to recorded reference data: pure
   functions against recorded inputs and outputs, whole sessions against a

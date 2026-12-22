@@ -74,6 +74,37 @@ Things that are different from other analyzers:
   length; when it runs out the plugin starts another, and the trace pauses
   while it does. `SB_AD600_SESSION_SECS` changes the length.
 
+## The AD610 access point
+
+The plugin also serves the AD610 ShowLink access point, as a monitored device
+rather than an analyzer. An AD610 on the network appears in the device picker
+by itself, as `<its name> (<its address>)`, beside the AD600s; to add one by
+hand, give its IP address.
+
+One card shows the unit: its current ShowLink channel, whether the channel is
+chosen by hand or automatically, the ShowLink power, how many portables it
+carries out of 24 and which (the access point names every pack and
+transmitter it proxies in its own announcement), its power source (PoE or
+external DC), its network lock and a warning when a portable on it is one it
+does not support. What the unit pushes, such as a channel change or a portable
+arriving, is shown at once.
+
+The settings dialog carries, in sections that start folded:
+
+| Section | Settings |
+|---|---|
+| ShowLink | power (Normal or High), channel selection (Manual or Automatic), the manual channel (11–26), the channels the automatic choice may use (for example `11-15, 20`), and the ShowLink network ID as four hexadecimal digits (`F.F.F.F`). Changing the network ID makes every pack and transmitter on the old one re-pair. |
+| Network | IP mode and the static address, mask and gateway. These are held until **Apply network settings** and then sent together, the mode last, since a unit moved to another address drops this session; discovery finds it again. |
+| Unit | the Device ID (up to 8 characters), Identify (the unit's flash), and Reboot, which takes every portable on the access point off ShowLink until the unit is back. |
+
+Every write is read back, and the card shows what the unit holds, whether or
+not that is what was asked.
+
+Nothing in the AD610 support has been run against a real access point. Its
+addresses and values come from the unit's own description; the first things
+to confirm on one are a setting written and read back, and that the unit
+lists no stale session after the plugin leaves.
+
 ## Known limits
 
 - **One controller.** This plugin and another controller cannot scan the same

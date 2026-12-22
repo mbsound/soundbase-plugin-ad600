@@ -1,0 +1,348 @@
+// The AD610 on the SoundBase contract: one card for the access point, showing its ShowLink
+// channel, mode and power, how many portables it carries and which, its power source and
+// network lock, with the ShowLink, network and unit settings writable from the settings dialog.
+// State is read on a timer and updated at once by what the unit pushes; the portables come
+// from the unit's own adverts, which name every pack and transmitter it proxies.
+
+import { HttpError } from '@soundbase/plugin-shell';
+import { Ad610Device } from './device.js';
+import { DEFAULT_DEVICE_PORT } from '../slp.js';
+import {
+  AD610_BY_ID,
+  AD610_GROUPS,
+  AD610_LIVE_IDS,
+  MAX_PORTABLES,
+  NETWORK_STAGED_IDS,
+  valueDescriptor,
+  valueError,
+} from './properties.js';
+
+/** Per card (channel 1): what the access point shows about itself and its portables. */
+export const AD610_KEY = 'x.shure-ad600.ad610';
+/** The access point as a whole, where its settings are read: every property by id. */
+export const AD610_UNIT_KEY = 'x.shure-ad600.ad610Unit';
+export const APPLY_NETWORK = Object.freeze({ ready: 'Ready', go: 'Apply network settings', cancel: 'Cancel' });
+export const REBOOT = Object.freeze({ ready: 'Ready', go: 'Reboot the access point' });
+/** portables listed on the card; the count shows the rest */
+export const ROSTER_ROWS = 8;
+const FIND_MS = 6_000;
+const FIND_WITH_CID_MS = 1_500;
+const ROSTER_MS = 2_000;
+const noop = () => {};
+
+/** The properties a host can set, as PropertyControl descriptors, and the read-only ones the dialog shows. */
+export function ad610Properties() {
+  const unit = (id, extra = {}) => {
+    const prop = AD610_BY_ID.get(id);
+    return {
+      id: prop.id,
+      scope: 'device',
+      access: prop.write ? 'readWrite' : 'readOnly',
+      stateBinding: { key: AD610_UNIT_KEY, path: [prop.id] },
+      value: valueDescriptor(prop),
+      label: prop.label,
+      ...(prop.group ? { group: prop.group } : {}),
+      ...extra,
+    };
+  };
+  return [
+    { id: 'channelName', scope: 'channel', access: 'readWrite', stateBinding: { key: 'channelName' }, value: { type: 'string', maxLength: 8 }, label: 'Name' },
+    unit('name', { stateBinding: { key: 'deviceName' } }),
+    unit('showLinkPower'),
+    unit('channelMode'),
+    unit('manualChannel', { visibleWhen: { property: 'channelMode', in: ['Manual'] } }),
+    unit('channelMask'),
+    unit('currentChannel', { group: 'showlink' }),
+    // every pack and transmitter on the old id re-pairs: say so in the label
+    unit('networkId', { label: 'ShowLink network ID (portables re-pair)' }),
+    unit('currentIp', { group: 'network' }),
+    unit('currentSubnet', { group: 'network' }),
+    unit('currentGateway', { group: 'network' }),
+    unit('ipMode'),
+    unit('staticIp', { visibleWhen: { property: 'ipMode', in: ['Static'] } }),
+    unit('staticSubnet', { visibleWhen: { property: 'ipMode', in: ['Static'] } }),
+    unit('staticGateway', { visibleWhen: { property: 'ipMode', in: ['Static'] } }),
+    { id: 'applyNetwork', scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: ['applyNetwork'] }, value: { type: 'enum', options: Object.values(APPLY_NETWORK) }, label: 'Network settings', group: 'network' },
+    { id: 'reboot', scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: ['reboot'] }, value: { type: 'enum', options: Object.values(REBOOT) }, label: 'Reboot', group: 'unit' },
+    { id: 'identify', scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: ['identify'] }, value: { type: 'boolean' }, label: 'Identify', role: 'identify' },
+  ];
+}
+
+/** A portable as the card words it: its model and the name its advert carries. */
+export const portableText = (p) => (p.name && p.name !== p.model ? `${p.model} · ${p.name}` : p.model);
+
+export class Ad610MonitoringAdapter {
+  /**
+   * @param {object} device the host's device record
+   * @param {object} options
+   * @param {string|null} options.host the access point's address
+   * @param {string|null} options.cid its component id, when the project holds one
+   * @param {Error|null} [options.hostError]
+   * @param {object} options.discovery the SLP browser: the unit's advert and its portables
+   * @param {object} [options.timings] session timings (tests)
+   * @param {boolean} [options.advert=true] advertise this controller before joining
+   * @param {string|null} [options.localIp]
+   */
+  constructor(device, { host, cid = null, hostError = null, discovery, timings, advert = true, localIp = null, pollIntervalMs = 5000, log = noop }) {
+    this.device = device;
+    this.host = host;
+    this.cid = cid;
+    this.hostError = hostError;
+    this.discovery = discovery;
+    this.timings = timings;
+    this.advert = advert;
+    this.localIp = localIp;
+    this.pollIntervalMs = pollIntervalMs;
+    this.log = log;
+    this.unit = null;
+    this.identity = null;
+    this.state = {};
+    this.staged = {};
+    this.roster = [];
+    this.flashing = false;
+    this.rebooting = false;
+    this.release = null;
+    this.pollTimer = null;
+    this.rosterTimer = null;
+    this.polling = null;
+    this.lastWarnings = '';
+    this.ready = false;
+    this.openError = null;
+    this.closed = false;
+    this.onState = null;
+    this.onWarnings = null;
+    this.onFatal = null;
+  }
+
+  async open() {
+    try {
+      return await this.openUnit();
+    } catch (err) {
+      await this.close();
+      throw err;
+    }
+  }
+
+  async openUnit() {
+    if (this.hostError) throw this.hostError;
+    // the component id and port come from the unit's own advert; a configured id is the fallback
+    const heard = await this.discovery.findGateway(this.host, this.cid ? FIND_WITH_CID_MS : FIND_MS);
+    if (!heard && !this.cid) {
+      throw new Error(`No AD610 is advertising at ${this.host}. Check that it is powered on and on the same network (subnet) as this computer.`);
+    }
+    const unit = new Ad610Device({
+      host: this.host,
+      port: heard?.port ?? DEFAULT_DEVICE_PORT,
+      cid: heard?.cid ?? this.cid,
+      localIp: this.localIp,
+      advert: this.advert,
+      timings: this.timings,
+      log: (level, message) => this.log(level, message),
+    });
+    unit.on('prop', ({ id, value }) => this.applyChange(id, value));
+    unit.on('lost', (err) => this.fatal(new Error(this.rebooting ? `the access point at ${this.host} is restarting; discovery will find it again` : `the session with the AD610 at ${this.host} dropped (${err?.message ?? err})`)));
+    this.unit = unit;
+    this.identity = await unit.connect();
+    if (this.openError) throw this.openError;
+    if (this.closed) throw new Error('closed while connecting');
+    this.onState?.('connection', { connected: true, since: new Date().toISOString() });
+    await this.refresh({ initial: true });
+    if (this.openError) throw this.openError;
+    if (this.closed || !unit.connected) throw new Error('the access point disconnected during the first read');
+    await unit.subscribe(AD610_LIVE_IDS).catch((err) => this.log('warn', `subscribe: ${err.message}`));
+    // keep the browse listening: the portables come from the unit's adverts
+    this.release = this.discovery.hold?.() ?? null;
+    this.ready = true;
+    this.pollTimer = setInterval(() => this.refresh().catch(noop), this.pollIntervalMs);
+    this.pollTimer.unref?.();
+    this.rosterTimer = setInterval(() => this.#roster(), ROSTER_MS);
+    this.rosterTimer.unref?.();
+    return {
+      channelCount: 1,
+      properties: ad610Properties(),
+      propertyGroups: AD610_GROUPS.map((g) => ({ ...g })),
+      identity: { model: this.identity.model ?? 'AD610', serial: this.identity.serial ?? undefined, firmware: null },
+    };
+  }
+
+  async close() {
+    this.closed = true;
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    if (this.rosterTimer) clearInterval(this.rosterTimer);
+    this.pollTimer = null;
+    this.rosterTimer = null;
+    this.release?.();
+    this.release = null;
+    const unit = this.unit;
+    this.unit = null;
+    if (unit) await unit.close();
+  }
+
+  fatal(err) {
+    if (this.closed) return;
+    if (!this.ready) {
+      this.openError = err;
+      return;
+    }
+    this.log('error', err.message);
+    this.onFatal?.(err);
+  }
+
+  /** Re-reads the unit (everything at first, then what moves) and reports what changed. */
+  async refresh({ initial = false } = {}) {
+    if (this.polling) return this.polling;
+    if (!this.unit?.connected) return null;
+    this.polling = (async () => {
+      const read = initial ? await this.unit.readAll() : await this.unit.readIds(AD610_LIVE_IDS);
+      if (this.closed) return;
+      if (read.unanswered === read.asked) {
+        this.fatal(new Error(`the AD610 at ${this.host} stopped answering`));
+        return;
+      }
+      for (const [k, v] of Object.entries(read.values)) if (v !== null) this.state[k] = v;
+      this.#roster({ emit: false });
+      this.emitAll();
+      this.#warn(read);
+      if (initial) this.log('info', `${this.state.name ?? this.host}: ${read.asked - read.unanswered}/${read.asked} properties read`);
+    })().finally(() => {
+      this.polling = null;
+    });
+    return this.polling;
+  }
+
+  /** The portables the access point currently advertises. */
+  #roster({ emit = true } = {}) {
+    if (this.closed) return;
+    const list = this.discovery.portablesOf?.(this.host) ?? [];
+    const text = list.map(portableText);
+    if (JSON.stringify(text) === JSON.stringify(this.roster)) return;
+    this.roster = text;
+    if (emit) this.emitAll();
+  }
+
+  /** A change the unit pushed. */
+  applyChange(id, value) {
+    if (this.closed) return;
+    this.state[id] = value;
+    this.emitAll();
+  }
+
+  #warn(read) {
+    const warnings = [];
+    if (read.unanswered > 0) {
+      warnings.push({
+        id: 'unanswered-reads',
+        severity: read.unanswered > read.asked / 4 ? 'warning' : 'info',
+        message: `${read.unanswered} of ${read.asked} property reads went unanswered on the last refresh. The network between this computer and the access point is dropping packets; values shown may be stale.`,
+      });
+    }
+    if (this.state.unsupportedDevice === true) {
+      warnings.push({ id: 'unsupported-device', severity: 'warning', message: 'A portable on this access point is one it does not support. Check the firmware of the packs and transmitters on it.' });
+    }
+    if (this.rebooting) warnings.push({ id: 'rebooting', severity: 'info', message: 'The access point is restarting. This session will drop, and discovery finds the unit again when it is back.' });
+    const key = JSON.stringify(warnings);
+    if (key !== this.lastWarnings) {
+      this.lastWarnings = key;
+      this.onWarnings?.(warnings);
+    }
+  }
+
+  /** Every key, from the cache; the shell drops the ones that did not change. */
+  emitAll() {
+    const emit = (key, value) => this.onState?.(key, value);
+    const s = this.state;
+    const name = s.name ?? this.identity?.name ?? 'AD610';
+    emit('deviceName', name);
+    emit('channelName', { channels: { 1: name } });
+    const card = {
+      channel: s.currentChannel == null ? undefined : String(s.currentChannel),
+      channelMode: s.channelMode,
+      showLinkPower: s.showLinkPower,
+      connected: s.associated == null ? undefined : `${s.associated} / ${s.maxAssociated ?? MAX_PORTABLES}`,
+      powerSource: s.powerSource,
+      networkLock: s.networkLock,
+      unsupportedDevice: s.unsupportedDevice,
+      networkId: s.networkId,
+      portables: this.roster.length,
+    };
+    for (let i = 0; i < ROSTER_ROWS; i += 1) {
+      card[`row${i + 1}`] = this.roster[i];
+      card[`show${i + 1}`] = i < this.roster.length;
+    }
+    for (const k of Object.keys(card)) if (card[k] === null || card[k] === undefined) delete card[k];
+    emit(AD610_KEY, { channels: { 1: card } });
+    const unit = { ...s, applyNetwork: APPLY_NETWORK.ready, reboot: REBOOT.ready, identify: this.flashing, networkPending: Object.keys(this.staged).length > 0 };
+    // a staged network setting shows what will be sent, until it is applied or cancelled
+    for (const [id, value] of Object.entries(this.staged)) unit[id] = value;
+    for (const k of Object.keys(unit)) if (unit[k] === null || unit[k] === undefined) delete unit[k];
+    emit(AD610_UNIT_KEY, unit);
+  }
+
+  async setProperty({ propertyId, value }) {
+    const unit = this.unit;
+    if (!unit?.connected) throw new HttpError(503, 'device_unavailable', `no live session with the AD610 at ${this.host}`);
+    const bad = (expected) => new HttpError(400, 'bad_value', `${propertyId} expects ${expected}`);
+    const id = propertyId === 'channelName' ? 'name' : propertyId;
+    if (id === 'identify') {
+      if (typeof value !== 'boolean') throw bad('true or false');
+      await unit.pulse(value ? 'flash' : 'stopFlash');
+      this.flashing = value;
+      this.emitAll();
+      return;
+    }
+    if (id === 'reboot') {
+      if (value === REBOOT.ready) return;
+      if (value !== REBOOT.go) throw bad(Object.values(REBOOT).join(', '));
+      this.rebooting = true;
+      this.#warn({ asked: 1, unanswered: 0 });
+      this.log('warn', `${this.host}: rebooting the access point; every portable on it loses ShowLink until it is back`);
+      await unit.pulse('reboot', { tolerateSilence: true });
+      // the unit is going away: say so now rather than after its reads time out
+      this.fatal(new Error(`the access point at ${this.host} is restarting; discovery will find it again`));
+      return;
+    }
+    if (id === 'applyNetwork') {
+      if (value === APPLY_NETWORK.ready) return;
+      if (value === APPLY_NETWORK.cancel) {
+        this.staged = {};
+        this.emitAll();
+        return;
+      }
+      if (value !== APPLY_NETWORK.go) throw bad(Object.values(APPLY_NETWORK).join(', '));
+      if (!Object.keys(this.staged).length) throw new HttpError(400, 'bad_value', 'change a network setting first');
+      // the static fields first, the mode last: a unit switched to Static takes the address it holds
+      for (const staged of NETWORK_STAGED_IDS) {
+        if (!(staged in this.staged)) continue;
+        const result = await unit.write(staged, this.staged[staged]);
+        if (result.value !== null) this.state[staged] = result.value;
+        if (result.refused !== undefined || !result.ok) {
+          this.log('warn', `${staged}: the access point did not take ${JSON.stringify(this.staged[staged])}${result.refused !== undefined ? ` (SET_FAIL ${result.refused})` : ''}; the remaining network changes were not sent`);
+          break;
+        }
+      }
+      this.staged = {};
+      this.log('info', `${this.host}: network settings applied; if the access point moved to another address this session drops and discovery finds it again`);
+      if (unit.connected) await this.refresh().catch(noop);
+      this.emitAll();
+      return;
+    }
+    const prop = AD610_BY_ID.get(id);
+    if (!prop?.write) throw new HttpError(400, 'unknown_property', `No setting ${propertyId} on the AD610`);
+    const reason = valueError(prop, value);
+    if (reason) throw bad(reason);
+    if (prop.staged) {
+      // held until Apply: nothing is sent to the unit yet
+      this.staged[id] = value;
+      this.emitAll();
+      return;
+    }
+    if (id === 'networkId') this.log('warn', `${this.host}: changing the ShowLink network ID; every pack and transmitter on the old one re-pairs`);
+    const result = await unit.write(id, value);
+    if (result.value !== null) this.state[id] = result.value;
+    if (result.refused !== undefined) this.log('warn', `${propertyId}: the access point refused ${JSON.stringify(value)} (SET_FAIL ${result.refused})`);
+    else if (result.value === null) this.log('warn', `${propertyId}: no read-back from the access point; state unconfirmed`);
+    else if (!result.ok) this.log('warn', `${propertyId}: the access point did not take ${JSON.stringify(value)}; it reads ${JSON.stringify(result.value)}`);
+    // the unit is the truth: report what it holds, whether or not that is what was asked
+    this.emitAll();
+  }
+}

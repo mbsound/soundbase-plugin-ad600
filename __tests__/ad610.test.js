@@ -1,0 +1,172 @@
+// The AD610 access point: how its advert and its portables' records are read, the property
+// map, and the card adapter against a fake access point on loopback — through the plugin's own
+// discovery, so what is under test is what the host would drive.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { freeUdpPort } from '../driver/fake-ad600.js';
+
+// before the plugin loads: where it listens for adverts, and how it sessions on loopback
+const slpPort = await freeUdpPort();
+process.env.SB_AD600_SLP_PORT = String(slpPort);
+process.env.SB_AD600_FAST_SESSION = '1';
+
+const { FakeAd610 } = await import('../driver/fake-ad610.js');
+const { buildAttrRply, deviceFromAttributes, gatewayFromAttributes, parseAttrRplies, portableFromAttributes } = await import('../driver/slp.js');
+const { AD610_BY_ID, decodeValue, encodeValue, formatChannels, parseChannels, valueError } = await import('../driver/ad610/properties.js');
+const { AD610_KEY, AD610_UNIT_KEY, APPLY_NETWORK, REBOOT } = await import('../driver/ad610/monitor.js');
+const { PRODUCT, PRODUCT_AD610, createMonitoringAdapter, discoverDevices } = await import('../adapter.js');
+
+const ap = new FakeAd610({ slpPort, name: 'FOH AP' });
+await ap.listen();
+const pack = ap.addPortable({ fctn: 'ADXR', uacn: 'ADXR G57', cid: 'ff2c0001000011dda000000eddcccccc', port: 57390 });
+ap.addPortable({ fctn: 'ADX2', uacn: 'ADX2 G57', cid: 'ff2c0002000011dda000000eddcccccc', port: 57391 });
+test.after(() => ap.close());
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (probe, ms, what) => {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const hit = await probe();
+    if (hit) return hit;
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}`);
+    await delay(40);
+  }
+};
+
+test('an access point advertises itself and its portables in one reply, and is neither an AD600 nor a portable', () => {
+  const records = parseAttrRplies(buildAttrRply(ap.attributeList()));
+  assert.equal(records.length, 3);
+  assert.deepEqual(gatewayFromAttributes(records[0], '127.0.0.1'), { host: '127.0.0.1', port: ap.controlPort, cid: ap.id, model: 'AD610', name: 'FOH AP' });
+  assert.equal(deviceFromAttributes(records[0], '127.0.0.1'), null);
+  assert.equal(portableFromAttributes(records[0], '127.0.0.1'), null);
+  assert.deepEqual(portableFromAttributes(records[1], '127.0.0.1'), { host: '127.0.0.1', port: 57390, cid: pack, model: 'ADXR', fctn: 'ADXR', name: 'ADXR G57' });
+  assert.equal(portableFromAttributes(records[2], '127.0.0.1').model, 'ADX2');
+  // a single-record reply still parses as one
+  assert.equal(parseAttrRplies(buildAttrRply('(cid=AD600001-0000-11DD-A000-000EDDCCCCCC),(acn-fctn=AD600),(csl-esta.dmp=esta.sdt/192.0.2.5:57383;esta.dmp/cd:0)')).length, 1);
+});
+
+test('the property map round-trips channels, addresses and labels, and refuses what the unit would', () => {
+  assert.equal(formatChannels(0x07fff800), '11-26');
+  assert.equal(formatChannels(parseChannels('11-15, 20, 25')), '11-15, 20, 25');
+  assert.throws(() => parseChannels('10-12'), /11 to 26/);
+  assert.throws(() => parseChannels(''), /11 to 26/);
+  const mask = AD610_BY_ID.get('channelMask');
+  assert.equal(decodeValue(mask, encodeValue(mask, '11-13')), '11-13');
+  assert.equal(decodeValue(AD610_BY_ID.get('networkId'), Buffer.from('beef', 'hex')), 'B.E.E.F');
+  assert.deepEqual(encodeValue(AD610_BY_ID.get('networkId'), 'b.e.e.f'), Buffer.from('beef', 'hex'));
+  assert.deepEqual(encodeValue(AD610_BY_ID.get('staticIp'), '192.168.1.20'), Buffer.from([192, 168, 1, 20]));
+  assert.match(valueError(AD610_BY_ID.get('staticIp'), '127.0.0.1'), /host address/);
+  assert.match(valueError(AD610_BY_ID.get('staticSubnet'), '255.0.255.0'), /subnet mask/);
+  assert.equal(valueError(AD610_BY_ID.get('staticGateway'), '0.0.0.0'), null);
+  assert.deepEqual(encodeValue(AD610_BY_ID.get('manualChannel'), 20), Buffer.of(20));
+  assert.match(valueError(AD610_BY_ID.get('manualChannel'), 27), /11 to 26/);
+  assert.equal(decodeValue(AD610_BY_ID.get('powerSource'), Buffer.of(4)), 'PoE');
+  assert.equal(decodeValue(AD610_BY_ID.get('mac'), Buffer.from('000edd0a0b0c', 'hex')), '00:0e:dd:0a:0b:0c');
+  assert.throws(() => encodeValue(AD610_BY_ID.get('currentChannel'), 12), /not a setting/);
+  assert.match(valueError(AD610_BY_ID.get('name'), 'Too long name'), /1 to 8/);
+});
+
+test('discovery lists the access point as its own product beside the analyzers', async () => {
+  const row = await until(async () => (await discoverDevices()).find((d) => d.product === PRODUCT_AD610), 3000, 'the access point');
+  assert.deepEqual(row, { id: 'net:127.0.0.1', name: 'FOH AP (127.0.0.1)', product: PRODUCT_AD610, transport: { kind: 'network', host: '127.0.0.1', port: ap.controlPort } });
+  assert.ok(!(await discoverDevices()).some((d) => d.product === PRODUCT && d.id === 'net:127.0.0.1'), 'not an AD600');
+  assert.throws(() => createMonitoringAdapter({ id: 'net:127.0.0.1', product: PRODUCT, config: {} }), /spectrum analyzer/);
+});
+
+test('the card adapter: joins the access point, reads it, lists its portables, writes with read-back, stages the network, flashes and reboots', async (t) => {
+  const adapter = createMonitoringAdapter({ id: 'net:127.0.0.1', product: PRODUCT_AD610, config: {} });
+  const state = {};
+  const warnings = [];
+  let fatal = null;
+  adapter.onState = (k, v) => {
+    state[k] = v;
+  };
+  adapter.onWarnings = (w) => warnings.push(w);
+  adapter.onFatal = (err) => {
+    fatal = err;
+  };
+  t.after(() => adapter.close());
+  const opened = await adapter.open();
+  assert.equal(opened.channelCount, 1);
+  assert.deepEqual(opened.identity, { model: 'AD610', serial: 'AD610000001', firmware: null });
+  assert.deepEqual(opened.propertyGroups.map((g) => g.label), ['ShowLink', 'Network', 'Unit']);
+  assert.ok(opened.propertyGroups.every((g) => g.collapsed === true));
+  const ids = opened.properties.map((p) => p.id);
+  for (const id of ['channelName', 'name', 'showLinkPower', 'channelMode', 'manualChannel', 'channelMask', 'networkId', 'ipMode', 'staticIp', 'staticSubnet', 'staticGateway', 'applyNetwork', 'reboot', 'identify']) assert.ok(ids.includes(id), id);
+  assert.equal(opened.properties.find((p) => p.id === 'currentChannel').access, 'readOnly');
+  assert.deepEqual(opened.properties.find((p) => p.id === 'manualChannel').visibleWhen, { property: 'channelMode', in: ['Manual'] });
+  assert.deepEqual(opened.properties.find((p) => p.id === 'staticSubnet').value, { type: 'string', maxLength: 15, format: 'subnetMask' });
+  for (const p of opened.properties) {
+    assert.ok(p.label, `${p.id} has a label`);
+    if (p.id !== 'channelName' && p.role !== 'identify') assert.ok(p.group, `${p.id} has a section`);
+  }
+  // the controller answered the unit's own declaration
+  const ctl = [...ap.controllers.values()][0];
+  assert.equal(ctl.peerAssociated, true);
+  assert.equal(ap.ignoredJoins, 0);
+
+  assert.equal(state.deviceName, 'FOH AP');
+  assert.deepEqual(state.channelName, { channels: { 1: 'FOH AP' } });
+  const card = state[AD610_KEY].channels[1];
+  assert.deepEqual([card.channel, card.channelMode, card.showLinkPower, card.connected, card.powerSource, card.networkLock, card.portables, card.row1, card.row2, card.show3], ['25', 'Automatic', 'Normal', '2 / 24', 'PoE', false, 2, 'ADXR · ADXR G57', 'ADX2 · ADX2 G57', false]);
+  assert.deepEqual([state[AD610_UNIT_KEY].currentIp, state[AD610_UNIT_KEY].channelMask, state[AD610_UNIT_KEY].networkId, state[AD610_UNIT_KEY].applyNetwork, state[AD610_UNIT_KEY].identify], ['192.0.2.9', '11-26', 'F.F.F.F', 'Ready', false]);
+  assert.deepEqual(warnings.at(-1), []);
+
+  // settings, written and read back; the fake confirms what landed
+  await adapter.setProperty({ propertyId: 'showLinkPower', value: 'High' });
+  assert.equal(state[AD610_UNIT_KEY].showLinkPower, 'High');
+  assert.equal(state[AD610_KEY].channels[1].showLinkPower, 'High');
+  assert.deepEqual(ap.writes.at(-1), { addr: 0x0102010d, value: Buffer.of(2), committed: true });
+  await adapter.setProperty({ propertyId: 'channelMode', value: 'Manual' });
+  await adapter.setProperty({ propertyId: 'manualChannel', value: 20 });
+  assert.equal(ap.get(0x0102010a)[0], 20);
+  await adapter.setProperty({ propertyId: 'channelMask', value: '11-15, 20' });
+  assert.equal(state[AD610_UNIT_KEY].channelMask, '11-15, 20');
+  await adapter.setProperty({ propertyId: 'networkId', value: 'B.E.E.F' });
+  assert.equal(state[AD610_UNIT_KEY].networkId, 'B.E.E.F');
+  await adapter.setProperty({ propertyId: 'channelName', channelIndex: 1, value: 'Stage L' });
+  assert.equal(state.deviceName, 'Stage L');
+  await assert.rejects(adapter.setProperty({ propertyId: 'manualChannel', value: 9 }), /11 to 26/);
+  await assert.rejects(adapter.setProperty({ propertyId: 'currentChannel', value: 12 }), /No setting/);
+  // a refused write is reported as what the unit holds
+  ap.checks.set(0x0102010d, () => false);
+  await adapter.setProperty({ propertyId: 'showLinkPower', value: 'Normal' });
+  assert.equal(state[AD610_UNIT_KEY].showLinkPower, 'High');
+  ap.checks.delete(0x0102010d);
+
+  // the network settings are held until Apply, then sent with the mode last
+  await adapter.setProperty({ propertyId: 'staticIp', value: '192.168.1.40' });
+  await adapter.setProperty({ propertyId: 'ipMode', value: 'Static' });
+  assert.equal(ap.get(0x01010105).join('.'), '192.168.1.20', 'nothing sent yet');
+  assert.deepEqual([state[AD610_UNIT_KEY].staticIp, state[AD610_UNIT_KEY].ipMode, state[AD610_UNIT_KEY].networkPending], ['192.168.1.40', 'Static', true]);
+  await adapter.setProperty({ propertyId: 'applyNetwork', value: APPLY_NETWORK.cancel });
+  assert.deepEqual([state[AD610_UNIT_KEY].staticIp, state[AD610_UNIT_KEY].ipMode, state[AD610_UNIT_KEY].networkPending], ['192.168.1.20', 'DHCP', false]);
+  await adapter.setProperty({ propertyId: 'staticIp', value: '192.168.1.40' });
+  await adapter.setProperty({ propertyId: 'ipMode', value: 'Static' });
+  const before = ap.writes.length;
+  await adapter.setProperty({ propertyId: 'applyNetwork', value: APPLY_NETWORK.go });
+  assert.deepEqual(ap.writes.slice(before).map((w) => w.addr), [0x01010105, 0x01010101]);
+  assert.deepEqual([ap.get(0x01010105).join('.'), ap.get(0x01010101)[0], state[AD610_UNIT_KEY].networkPending], ['192.168.1.40', 1, false]);
+
+  // what the unit pushes arrives at once
+  ap.setRaw(0x01020109, Buffer.of(20));
+  await until(() => state[AD610_KEY].channels[1].channel === '20', 1500, 'the pushed channel');
+  // a portable that leaves drops off the card
+  ap.removePortable(pack);
+  await until(() => state[AD610_KEY].channels[1].portables === 1, 20_000, 'the roster to shrink');
+  assert.equal(state[AD610_KEY].channels[1].row1, 'ADX2 · ADX2 G57');
+  assert.equal(state[AD610_KEY].channels[1].connected, '1 / 24');
+
+  // identify and reboot are actions: nothing to read back
+  await adapter.setProperty({ propertyId: 'identify', value: true });
+  assert.equal(ap.flashing, true);
+  assert.equal(state[AD610_UNIT_KEY].identify, true);
+  await adapter.setProperty({ propertyId: 'identify', value: false });
+  assert.equal(ap.flashing, false);
+  await adapter.setProperty({ propertyId: 'reboot', value: REBOOT.go });
+  assert.ok(warnings.at(-1).some((w) => w.id === 'rebooting'));
+  await until(() => ap.restarts === 1, 2000, 'the restart');
+  await until(() => fatal, 3000, 'the session to be reported lost');
+  assert.match(fatal.message, /restarting/);
+});

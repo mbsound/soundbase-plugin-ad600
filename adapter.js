@@ -47,12 +47,17 @@ import {
   StaticDiscovery,
   localInterfaceFor,
 } from './driver/slp.js';
+import { Ad610MonitoringAdapter } from './driver/ad610/monitor.js';
 
 // The product this adapter announces its devices as. It MUST be a
 // `deviceTypeId` declared in soundbase-plugin.json — the shell warns and the
 // host ignores a device naming a product the manifest never declared.
 // `npm run rename` keeps them in step; a test asserts they agree.
 export const PRODUCT = 'plugin:shure-ad600/ad600';
+/** The AD610 ShowLink access point: one monitored card per unit. */
+export const PRODUCT_AD610 = 'plugin:shure-ad600/ad610';
+// a session on loopback, for tests: no advert, short waits
+const FAST_SESSION = { advertGapMs: 20, connectTimeoutMs: 3000, sendGapMs: 2 };
 
 /** how long open() waits for a unit that has not advertised yet */
 const FIND_MS = 6_000;
@@ -288,7 +293,7 @@ function discovery() {
 export async function discoverDevices() {
   const service = discovery();
   service.touch();
-  return service.devices().map((unit) => ({
+  const analyzers = service.devices().map((unit) => ({
     // Stable across restarts, because it is the address and nothing else. It
     // goes into URLs and into the user's saved project.
     id: `net:${unit.host}`,
@@ -296,6 +301,14 @@ export async function discoverDevices() {
     product: PRODUCT,
     transport: { kind: 'network', host: unit.host, port: unit.port },
   }));
+  // the access points heard: the same id scheme, since an AD600 and an AD610 never share an address
+  const gateways = (service.gatewayList?.() ?? []).map((unit) => ({
+    id: `net:${unit.host}`,
+    name: `${unit.name} (${unit.host})`,
+    product: PRODUCT_AD610,
+    transport: { kind: 'network', host: unit.host, port: unit.port },
+  }));
+  return analyzers.concat(gateways);
 }
 
 // ---------------------------------------------------------------------------
@@ -652,4 +665,35 @@ class Ad600Adapter {
 
 export function createSpectrumAnalyzerAdapter(device, pluginConfig) {
   return new Ad600Adapter(device, pluginConfig);
+}
+
+/**
+ * The AD610 access point, as a monitored device. Its component id and port come from its own
+ * advert at open; a configured component id is the fallback for a network where adverts do
+ * not arrive. `SB_AD600_FAST_SESSION=1` runs the session with test timings on loopback.
+ */
+export function createMonitoringAdapter(device, pluginConfig = {}) {
+  if (device?.product !== PRODUCT_AD610) {
+    throw new Error(`${device?.product ?? 'this product'} is not a monitored device of this plugin; the AD600 is a spectrum analyzer`);
+  }
+  let host = null;
+  let cid = null;
+  let hostError = null;
+  try {
+    ({ host, cid } = addressOf(device));
+  } catch (err) {
+    hostError = err;
+  }
+  const fast = process.env.SB_AD600_FAST_SESSION === '1';
+  void pluginConfig;
+  return new Ad610MonitoringAdapter(device, {
+    host,
+    cid,
+    hostError,
+    discovery: discovery(),
+    timings: fast ? FAST_SESSION : undefined,
+    advert: !fast,
+    localIp: fast ? '127.0.0.1' : null,
+    log: (level, message) => log(level, `[${device?.id ?? 'ad610'}] ${message}`),
+  });
 }
