@@ -6,6 +6,7 @@
 
 import { HttpError } from '@soundbase/plugin-shell';
 import { Ad610Device } from './device.js';
+import { PREFERRED_OPEN, PortablePreferences, preferenceText } from './portables.js';
 import { DEFAULT_DEVICE_PORT } from '../slp.js';
 import {
   AD610_BY_ID,
@@ -30,9 +31,13 @@ export const AD610_UNIT_KEY = 'x.shure-ad600.ad610Unit';
 export const APPLY_NETWORK = Object.freeze({ ready: 'Ready', go: 'Apply network settings', cancel: 'Cancel' });
 export const REBOOT = Object.freeze({ ready: 'Ready', go: 'Reboot the access point' });
 /** newer AD610 firmware: every portable off ShowLink, or one portable off, by its row */
-export const FORCE_ALL = Object.freeze({ ready: 'Ready', go: 'Force all portables off' });
+export const FORCE_ALL = Object.freeze({ ready: 'Ready', go: 'Force all portables off', others: 'Force all but those preferring this access point off' });
 export const FORCE_OFF = Object.freeze({ ready: 'Ready', go: 'Force off' });
 const forceId = (i) => `forcePortable${i}`;
+/** the portable in a row prefers this access point (its ID, in Priority mode), and what it prefers now */
+const preferId = (i) => `preferPortable${i}`;
+const preferenceId = (i) => `preference${i}`;
+const PREFERENCES_MS = 60_000;
 /** portables listed on the card; the count shows the rest */
 export const ROSTER_ROWS = 8;
 /** the ShowLink channels, one switch each in the dialog */
@@ -84,15 +89,23 @@ export function ad610Properties(model = 'AD610', lacking = new Set()) {
     { id: 'portableCount', scope: 'channel', access: 'readOnly', stateBinding: { key: AD610_KEY, path: ['portableCount'] }, value: { type: 'number', min: 0, max: MAX_PORTABLES, step: 1 }, label: 'Connected Portables' },
     // the capacity beside the count fills the dialog's second column, so each portable sits beside its own Force off
     { id: 'portableCapacity', scope: 'channel', access: 'readOnly', stateBinding: { key: AD610_KEY, path: ['portableCapacity'] }, value: { type: 'number', min: 0, max: 255, step: 1 }, label: 'Portable Capacity' },
-    ...countFrom(1).flatMap((i) => [
-      { id: portableId(i), scope: 'channel', access: 'readOnly', stateBinding: { key: AD610_KEY, path: [portableId(i)] }, value: { type: 'string', maxLength: 64 }, label: `Portable ${i}`, visibleWhen: { property: 'portableCount', in: countFrom(i) } },
-      // newer AD610 firmware: the portable in that row can be taken off ShowLink
-      ...(force ? [{ id: forceId(i), scope: 'channel', access: 'readWrite', stateBinding: { key: AD610_KEY, path: [forceId(i)] }, value: { type: 'enum', options: Object.values(FORCE_OFF) }, label: `Force Portable ${i} Off`, visibleWhen: { property: 'portableCount', in: countFrom(i) } }] : []),
-    ]),
+    ...countFrom(1).flatMap((i) => {
+      const row = (id, access, value, label) => ({ id, scope: 'channel', access, stateBinding: { key: AD610_KEY, path: [id] }, value, label, visibleWhen: { property: 'portableCount', in: countFrom(i) } });
+      return [
+        row(portableId(i), 'readOnly', { type: 'string', maxLength: 64 }, `Portable ${i}`),
+        // newer AD610 firmware, two rows a portable: whether it prefers this access point, and what it
+        // prefers now; and the portable taken off ShowLink
+        ...(force ? [
+          row(preferId(i), 'readWrite', { type: 'boolean' }, `Portable ${i} Prefers This Access Point`),
+          row(forceId(i), 'readWrite', { type: 'enum', options: Object.values(FORCE_OFF) }, `Force Portable ${i} Off`),
+          row(preferenceId(i), 'readOnly', { type: 'string', maxLength: 32 }, `Portable ${i} Preferred Access Point`),
+        ] : []),
+      ];
+    }),
     // every pack and transmitter on the old id re-pairs: say so in the label
     unit('networkId', { label: 'ShowLink network ID (portables re-pair)' }),
     // the portables using ShowLink lose their connection briefly to apply a change: the host confirms first
-    unit('preferredHostId', { value: preferredIdValue(), effects: ['communicationRestart'] }),
+    unit('preferredHostId', { label: `Preferred Access Point ID ${'(several access points may share one ID)'.replaceAll(' ', '\u00a0')}`, value: preferredIdValue(), effects: ['communicationRestart'] }),
     ...(force ? [{ id: 'forceAllLeave', scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: ['forceAllLeave'] }, value: { type: 'enum', options: Object.values(FORCE_ALL) }, label: 'Force All Portables Off', group: 'showlink' }] : []),
     unit('currentIp', { group: 'network' }),
     unit('currentSubnet', { group: 'network' }),
@@ -141,6 +154,9 @@ export class Ad610MonitoringAdapter {
     this.staged = {};
     this.roster = [];
     this.rosterCids = [];
+    this.rosterRecords = [];
+    // the portables' own preference, read over short sessions of their own
+    this.preferences = new PortablePreferences({ session: { localIp, advert, timings }, ttlMs: PREFERENCES_MS, log: (level, message) => this.log(level, message) });
     this.flashing = false;
     this.rebooting = false;
     this.release = null;
@@ -198,6 +214,8 @@ export class Ad610MonitoringAdapter {
     // keep the browse listening: the portables come from the unit's adverts
     this.release = this.discovery.hold?.() ?? null;
     if (unit.lacking.size) this.log('info', `${this.host}: this firmware lacks ${[...unit.lacking].join(', ')}; those rows are left out`);
+    // the portables' preferences, read now within a short budget so the first dialog shows them
+    if (this.#force()) await this.#readPreferences({ budgetMs: 3000 });
     this.ready = true;
     this.pollTimer = setInterval(() => this.refresh().catch(noop), this.pollIntervalMs);
     this.pollTimer.unref?.();
@@ -262,9 +280,19 @@ export class Ad610MonitoringAdapter {
     const list = this.discovery.portablesOf?.(this.host) ?? [];
     const text = list.map(portableText);
     this.rosterCids = list.map((p) => p.cid);
-    if (JSON.stringify(text) === JSON.stringify(this.roster)) return;
+    this.rosterRecords = list;
+    const changed = JSON.stringify(text) !== JSON.stringify(this.roster);
     this.roster = text;
-    if (emit) this.emitAll();
+    if (changed && emit) this.emitAll();
+    // a portable arriving, or a reading gone stale: read again in the background
+    if (this.#force() && this.ready) this.#readPreferences().catch(noop);
+  }
+
+  /** Reads the preference of every portable whose reading is stale, and shows what changed. */
+  async #readPreferences({ budgetMs = 4000 } = {}) {
+    const before = JSON.stringify([...this.preferences.known]);
+    await this.preferences.refresh(this.rosterRecords, { budgetMs }).catch(noop);
+    if (!this.closed && JSON.stringify([...this.preferences.known]) !== before) this.emitAll();
   }
 
   /** Whether the force-off commands exist: an AD610 whose firmware holds the preferred host id. */
@@ -339,7 +367,11 @@ export class Ad610MonitoringAdapter {
     const force = this.#force();
     this.roster.forEach((text, i) => {
       card[portableId(i + 1)] = text;
-      if (force) card[forceId(i + 1)] = FORCE_OFF.ready;
+      if (!force) return;
+      card[forceId(i + 1)] = FORCE_OFF.ready;
+      const pref = this.preferences.get(this.rosterCids[i]);
+      card[preferId(i + 1)] = Boolean(pref && !pref.lacking && pref.preferredId === s.preferredHostId && pref.accessMode === 'Priority');
+      card[preferenceId(i + 1)] = preferenceText(pref);
     });
     for (const k of Object.keys(card)) if (card[k] === null || card[k] === undefined) delete card[k];
     emit(AD610_KEY, { channels: { 1: card } });
@@ -403,10 +435,46 @@ export class Ad610MonitoringAdapter {
     }
     if (id === 'forceAllLeave') {
       if (value === FORCE_ALL.ready) return;
-      if (value !== FORCE_ALL.go) throw bad(Object.values(FORCE_ALL).join(', '));
+      if (value !== FORCE_ALL.go && value !== FORCE_ALL.others) throw bad(Object.values(FORCE_ALL).join(', '));
       this.#requireForce(id);
-      this.log('warn', `${this.host}: every portable is being forced off ShowLink`);
-      await unit.pulse('forceAllLeave');
+      if (value === FORCE_ALL.go) {
+        this.log('warn', `${this.host}: every portable is being forced off ShowLink`);
+        await unit.pulse('forceAllLeave');
+        this.emitAll();
+        return;
+      }
+      // all but those preferring this access point: one by one, by what each portable was read to prefer.
+      // A portable whose preference could not be read is left on, and said so
+      const hostId = this.state.preferredHostId;
+      if (!Number.isInteger(hostId) || hostId === PREFERRED_OPEN) throw new HttpError(400, 'bad_value', "set this access point's Preferred Access Point ID first; it is Open");
+      await this.preferences.refresh(this.rosterRecords, { budgetMs: 4000 }).catch(noop);
+      const kept = [];
+      const unread = [];
+      const forced = [];
+      for (const [i, portable] of this.rosterRecords.entries()) {
+        const pref = this.preferences.get(portable.cid);
+        if (!pref || (pref.preferredId == null && !pref.lacking)) unread.push(this.roster[i]);
+        else if (!pref.lacking && pref.preferredId === hostId) kept.push(this.roster[i]);
+        else forced.push(portable);
+      }
+      this.log('warn', `${this.host}: forcing ${forced.length} portable(s) off ShowLink; keeping ${kept.length} preferring ID ${hostId}${unread.length ? `; left on, preference unread: ${unread.join(', ')}` : ''}`);
+      for (const portable of forced) await unit.pulse('forceLeave', { payload: Buffer.from(portable.cid, 'hex') });
+      this.emitAll();
+      return;
+    }
+    const prefer = /^preferPortable(\d+)$/.exec(id);
+    if (prefer) {
+      if (typeof value !== 'boolean') throw bad('true or false');
+      this.#requireForce(id);
+      const row = Number(prefer[1]);
+      const portable = this.rosterRecords[row - 1];
+      if (!portable) throw new HttpError(400, 'bad_value', `no portable in row ${row}`);
+      const hostId = this.state.preferredHostId;
+      if (value && (!Number.isInteger(hostId) || hostId === PREFERRED_OPEN)) throw new HttpError(400, 'bad_value', "set this access point's Preferred Access Point ID first; it is Open");
+      if (this.preferences.get(portable.cid)?.lacking) throw new HttpError(400, 'unknown_property', `${this.roster[row - 1]} has no preferred access point on its firmware`);
+      this.log('warn', `${this.host}: ${this.roster[row - 1]} is told to ${value ? `prefer this access point (ID ${hostId}, Priority)` : 'prefer no access point (Open)'}; it reconnects to ShowLink to apply it`);
+      const { refused } = await this.preferences.write(portable, value ? { preferredId: hostId, accessMode: 0 } : { preferredId: PREFERRED_OPEN });
+      if (refused !== undefined) this.log('warn', `${propertyId}: ${this.roster[row - 1]} refused the preference (SET_FAIL ${refused})`);
       this.emitAll();
       return;
     }

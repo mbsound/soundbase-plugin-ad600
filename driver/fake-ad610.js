@@ -46,6 +46,12 @@ const ACTIONS = new Map(['reboot', 'flash', 'stopFlash', 'forceLeave', 'forceAll
 const NEWER_ACTIONS = new Set(['forceLeave', 'forceAllLeave']);
 const cidText = (hex) => [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-').toUpperCase();
 
+/** The property store of a portable (a pack or a transmitter) behind the access point: its model, name and preference. */
+export function fakePortableProps(model, name, { preferredId = 255, accessMode = 0 } = {}) {
+  const text = (s) => Buffer.from([0, s.length + 2, ...Buffer.from(s)]);
+  return new Map([[0x01000000, text(model)], [0x01000012, text(name.slice(0, 8))], [0x01021041, Buffer.of(preferredId)], [0x01021042, Buffer.of(accessMode)]]);
+}
+
 export class FakeAd610 extends EventEmitter {
   /**
    * @param {object} options

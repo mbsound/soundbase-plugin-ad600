@@ -44,7 +44,7 @@ test('older firmware: asked once for the newer settings, then left alone; the re
   t.after(() => adapter.close());
   const opened = await adapter.open();
   const ids = opened.properties.map((p) => p.id);
-  assert.ok(!ids.includes('preferredHostId') && !ids.includes('forceAllLeave') && !ids.some((id) => id.startsWith('forcePortable')), 'none of the newer rows');
+  assert.ok(!ids.includes('preferredHostId') && !ids.includes('forceAllLeave') && !ids.some((id) => /^(forcePortable|preferPortable|preference)/.test(id)), 'none of the newer rows');
   for (const id of ['name', 'showLinkPower', 'channelMode', 'manualChannel', 'channel11', 'networkId', 'ipMode', 'applyNetwork', 'reboot', 'identify', 'portable1']) assert.ok(ids.includes(id), id);
   const newer = AD610_BY_ID.get('preferredHostId').addr;
   assert.equal(ap.gets.filter((a) => a === newer).length, 1, 'asked once, at connect');

@@ -11,7 +11,7 @@ const slpPort = await freeUdpPort();
 process.env.SB_AD600_SLP_PORT = String(slpPort);
 process.env.SB_AD600_FAST_SESSION = '1';
 
-const { FakeAd610 } = await import('../driver/fake-ad610.js');
+const { FakeAd610, fakePortableProps } = await import('../driver/fake-ad610.js');
 const { buildAttrRply, deviceFromAttributes, gatewayFromAttributes, parseAttrRplies, portableFromAttributes } = await import('../driver/slp.js');
 const { AD610_BY_ID, decodeValue, encodeValue, formatChannels, parseChannels, valueError } = await import('../driver/ad610/properties.js');
 const { AD610_KEY, AD610_UNIT_KEY, APPLY_NETWORK, FORCE_ALL, FORCE_OFF, REBOOT, ad610Properties } = await import('../driver/ad610/monitor.js');
@@ -19,9 +19,14 @@ const { PRODUCT, PRODUCT_AD610, createMonitoringAdapter, discoverDevices } = awa
 
 const ap = new FakeAd610({ slpPort, name: 'FOH AP' });
 await ap.listen();
-const pack = ap.addPortable({ fctn: 'ADXR', uacn: 'ADXR G57', cid: 'ff2c0001000011dda000000eddcccccc', port: 57390 });
-ap.addPortable({ fctn: 'ADX2', uacn: 'ADX2 G57', cid: 'ff2c0002000011dda000000eddcccccc', port: 57391 });
-test.after(() => ap.close());
+// the portables are devices of their own on the access point's address, each on its own port
+const packDevice = new FakeAd610({ name: 'ADXR G57', cid: 'ff2c0001000011dda000000eddcccccc', props: fakePortableProps('ADXR', 'ADXR G57') });
+const handheld = new FakeAd610({ name: 'ADX2 G57', cid: 'ff2c0002000011dda000000eddcccccc', props: fakePortableProps('ADX2', 'ADX2 G57') });
+await packDevice.listen();
+await handheld.listen();
+const pack = ap.addPortable({ fctn: 'ADXR', uacn: 'ADXR G57', cid: packDevice.id, port: packDevice.controlPort });
+ap.addPortable({ fctn: 'ADX2', uacn: 'ADX2 G57', cid: handheld.id, port: handheld.controlPort });
+test.after(() => Promise.all([ap.close(), packDevice.close(), handheld.close()]));
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const until = async (probe, ms, what) => {
@@ -40,7 +45,7 @@ test('an access point advertises itself and its portables in one reply, and is n
   assert.deepEqual(gatewayFromAttributes(records[0], '127.0.0.1'), { host: '127.0.0.1', port: ap.controlPort, cid: ap.id, model: 'AD610', name: 'FOH AP' });
   assert.equal(deviceFromAttributes(records[0], '127.0.0.1'), null);
   assert.equal(portableFromAttributes(records[0], '127.0.0.1'), null);
-  assert.deepEqual(portableFromAttributes(records[1], '127.0.0.1'), { host: '127.0.0.1', port: 57390, cid: pack, model: 'ADXR', fctn: 'ADXR', name: 'ADXR G57' });
+  assert.deepEqual(portableFromAttributes(records[1], '127.0.0.1'), { host: '127.0.0.1', port: packDevice.controlPort, cid: pack, model: 'ADXR', fctn: 'ADXR', name: 'ADXR G57' });
   assert.equal(portableFromAttributes(records[2], '127.0.0.1').model, 'ADX2');
   // a single-record reply still parses as one
   assert.equal(parseAttrRplies(buildAttrRply('(cid=AD600001-0000-11DD-A000-000EDDCCCCCC),(acn-fctn=AD600),(csl-esta.dmp=esta.sdt/192.0.2.5:57383;esta.dmp/cd:0)')).length, 1);
@@ -93,13 +98,13 @@ test('the card adapter: joins the access point, reads it, lists its portables, w
   assert.deepEqual(opened.propertyGroups.map((g) => g.label), ['ShowLink', 'Available Channels', 'Network', 'Unit']);
   assert.ok(opened.propertyGroups.every((g) => g.collapsed === true));
   const ids = opened.properties.map((p) => p.id);
-  for (const id of ['channelName', 'name', 'showLinkPower', 'channelMode', 'manualChannel', 'channel11', 'channel26', 'portableCount', 'portable1', 'portable24', 'networkId', 'preferredHostId', 'forceAllLeave', 'forcePortable1', 'ipMode', 'staticIp', 'staticSubnet', 'staticGateway', 'applyNetwork', 'reboot', 'identify']) assert.ok(ids.includes(id), id);
+  for (const id of ['channelName', 'name', 'showLinkPower', 'channelMode', 'manualChannel', 'channel11', 'channel26', 'portableCount', 'portable1', 'portable24', 'networkId', 'preferredHostId', 'forceAllLeave', 'forcePortable1', 'preferPortable1', 'preference1', 'ipMode', 'staticIp', 'staticSubnet', 'staticGateway', 'applyNetwork', 'reboot', 'identify']) assert.ok(ids.includes(id), id);
   assert.equal(opened.properties.find((p) => p.id === 'currentChannel').access, 'readOnly');
   assert.deepEqual(opened.properties.find((p) => p.id === 'manualChannel').visibleWhen, { property: 'channelMode', in: ['Manual'] });
   assert.deepEqual(opened.properties.find((p) => p.id === 'staticSubnet').value, { type: 'string', maxLength: 15, format: 'subnetMask' });
   for (const p of opened.properties) {
     assert.ok(p.label, `${p.id} has a label`);
-    if (p.id !== 'channelName' && p.role !== 'identify' && !/^(portable|forcePortable)/.test(p.id)) assert.ok(p.group, `${p.id} has a section`);
+    if (p.id !== 'channelName' && p.role !== 'identify' && !/^(portable|forcePortable|preferPortable|preference)/.test(p.id)) assert.ok(p.group, `${p.id} has a section`);
   }
   // the controller answered the unit's own declaration
   const ctl = [...ap.controllers.values()][0];
@@ -133,20 +138,41 @@ test('the card adapter: joins the access point, reads it, lists its portables, w
   await adapter.setProperty({ propertyId: 'channel11', value: true });
   assert.equal(state[AD610_UNIT_KEY].channelMask, '11, 26');
   // every setting on the Device tab; the channel tab carries only the portables, above any section
-  for (const p of opened.properties) assert.equal(p.scope, /^(portable|forcePortable)/.test(p.id) ? 'channel' : 'device', p.id);
+  for (const p of opened.properties) assert.equal(p.scope, /^(portable|forcePortable|preferPortable|preference)/.test(p.id) ? 'channel' : 'device', p.id);
   assert.ok(opened.properties.filter((p) => p.scope === 'channel').every((p) => !p.group));
   // two columns: the count beside the capacity, then each portable beside its own Force off
-  assert.deepEqual(opened.properties.filter((p) => p.scope === 'channel').slice(0, 6).map((p) => p.id), ['portableCount', 'portableCapacity', 'portable1', 'forcePortable1', 'portable2', 'forcePortable2']);
+  assert.deepEqual(opened.properties.filter((p) => p.scope === 'channel').slice(0, 6).map((p) => p.id), ['portableCount', 'portableCapacity', 'portable1', 'preferPortable1', 'forcePortable1', 'preference1']);
   assert.equal(card.portableCapacity, 24);
   await adapter.setProperty({ propertyId: 'networkId', value: 'B.E.E.F' });
   assert.equal(state[AD610_UNIT_KEY].networkId, 'B.E.E.F');
   // newer firmware: the preferred host id, and portables forced off ShowLink one by one or all at once
   const hostId = opened.properties.find((p) => p.id === 'preferredHostId');
-  assert.deepEqual([hostId.label, hostId.effects, hostId.value.options.slice(0, 3), hostId.value.labels], ['Preferred Access Point ID', ['communicationRestart'], [255, 0, 1], { 255: 'Open' }]);
+  assert.deepEqual([hostId.label, hostId.effects, hostId.value.options.slice(0, 3), hostId.value.labels], [`Preferred Access Point ID ${'(several access points may share one ID)'.replaceAll(' ', '\u00a0')}`, ['communicationRestart'], [255, 0, 1], { 255: 'Open' }]);
   await adapter.setProperty({ propertyId: 'preferredHostId', value: 3 });
   assert.equal(state[AD610_UNIT_KEY].preferredHostId, 3);
+  // the portables' own preference, read over sessions of their own; one told to prefer this access point
+  await until(() => state[AD610_KEY].channels[1].preference2 === 'Open', 8000, "the handheld's preference");
+  assert.deepEqual([state[AD610_KEY].channels[1].preferPortable2, state[AD610_KEY].channels[1].preference1], [false, 'Open']);
+  await adapter.setProperty({ propertyId: 'preferPortable2', channelIndex: 1, value: true });
+  assert.deepEqual([handheld.props.get(0x01021041)[0], handheld.props.get(0x01021042)[0], handheld.writes.at(-1).committed], [3, 0, true]);
+  assert.deepEqual([state[AD610_KEY].channels[1].preferPortable2, state[AD610_KEY].channels[1].preference2], [true, '3 · Priority']);
+  // a receiver takes a bare SET, read back
+  await adapter.setProperty({ propertyId: 'preferPortable1', channelIndex: 1, value: true });
+  assert.deepEqual([packDevice.props.get(0x01021041)[0], packDevice.writes.at(-1).committed], [3, false]);
+  assert.equal(state[AD610_KEY].channels[1].preference1, '3 · Priority');
+  await adapter.setProperty({ propertyId: 'preferPortable1', channelIndex: 1, value: false });
+  assert.deepEqual([packDevice.props.get(0x01021041)[0], state[AD610_KEY].channels[1].preference1, state[AD610_KEY].channels[1].preferPortable1], [255, 'Open', false]);
+  // all but those preferring this access point: the pack goes, the handheld stays
+  await adapter.setProperty({ propertyId: 'forceAllLeave', value: FORCE_ALL.others });
+  assert.deepEqual(ap.actions.slice(-1), ['forceLeave']);
+  assert.deepEqual(ap.writes.at(-1).value, Buffer.from(pack, 'hex'));
+  assert.equal(ap.portables.size, 1);
+  ap.addPortable({ fctn: 'ADXR', uacn: 'ADXR G57', cid: pack, port: packDevice.controlPort });
   await adapter.setProperty({ propertyId: 'preferredHostId', value: 255 });
   assert.equal(state[AD610_UNIT_KEY].preferredHostId, 255);
+  await assert.rejects(adapter.setProperty({ propertyId: 'preferPortable2', channelIndex: 1, value: true }), /Preferred Access Point ID first/);
+  await assert.rejects(adapter.setProperty({ propertyId: 'forceAllLeave', value: FORCE_ALL.others }), /Preferred Access Point ID first/);
+  assert.deepEqual(opened.properties.filter((p) => p.scope === 'channel').slice(2, 6).map((p) => p.id), ['portable1', 'preferPortable1', 'forcePortable1', 'preference1']);
   assert.deepEqual(opened.properties.find((p) => p.id === 'forcePortable2').visibleWhen, { property: 'portableCount', in: Array.from({ length: 23 }, (_, i) => i + 2) });
   assert.equal(state[AD610_KEY].channels[1].forcePortable2, 'Ready');
   await adapter.setProperty({ propertyId: 'forcePortable2', channelIndex: 1, value: FORCE_OFF.go });
@@ -156,11 +182,11 @@ test('the card adapter: joins the access point, reads it, lists its portables, w
   await adapter.setProperty({ propertyId: 'forceAllLeave', value: FORCE_ALL.go });
   assert.equal(ap.actions.at(-1), 'forceAllLeave');
   assert.equal(ap.portables.size, 0);
-  ap.addPortable({ fctn: 'ADXR', uacn: 'ADXR G57', cid: pack, port: 57390 });
-  ap.addPortable({ fctn: 'ADX2', uacn: 'ADX2 G57', cid: 'ff2c0002000011dda000000eddcccccc', port: 57391 });
+  ap.addPortable({ fctn: 'ADXR', uacn: 'ADXR G57', cid: pack, port: packDevice.controlPort });
+  ap.addPortable({ fctn: 'ADX2', uacn: 'ADX2 G57', cid: handheld.id, port: handheld.controlPort });
   // older firmware: none of those rows
   const older = ad610Properties('AD610', new Set(['preferredHostId'])).map((p) => p.id);
-  assert.ok(!older.some((id) => id === 'preferredHostId' || id === 'forceAllLeave' || id.startsWith('forcePortable')));
+  assert.ok(!older.some((id) => id === 'preferredHostId' || id === 'forceAllLeave' || id.startsWith('forcePortable') || id.startsWith('preferPortable') || id.startsWith('preference')));
   assert.ok(older.includes('networkId') && older.includes('portable1'));
   await adapter.setProperty({ propertyId: 'channelName', channelIndex: 1, value: 'Stage L' });
   assert.equal(state.deviceName, 'Stage L');

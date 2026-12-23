@@ -51,7 +51,7 @@ import {
   portableFromAttributes,
 } from './driver/slp.js';
 import { Ad610MonitoringAdapter } from './driver/ad610/monitor.js';
-import { FakeAd610 } from './driver/fake-ad610.js';
+import { FakeAd610, fakePortableProps } from './driver/fake-ad610.js';
 
 // The product this adapter announces its devices as. It MUST be a
 // `deviceTypeId` declared in soundbase-plugin.json — the shell warns and the
@@ -93,11 +93,16 @@ async function ensureSimulators() {
     const axt610 = new FakeAd610({ model: 'AXT610', name: 'SIM X610', cid: 'ax6100010000011dda000000eddccccc'.replace('x', 'a') });
     await ad610.listen();
     await axt610.listen();
-    ad610.addPortable({ fctn: 'ADXR', uacn: 'ADXR G57', cid: 'ff2c0001000011dda000000eddcccccc' });
-    ad610.addPortable({ fctn: 'ADX2', uacn: 'Lead HH', cid: 'ff2c0002000011dda000000eddcccccc' });
+    // the AD610's portables are devices of their own, so their preference can be read and set
+    const pack = new FakeAd610({ name: 'ADXR G57', cid: 'ff2c0001000011dda000000eddcccccc', props: fakePortableProps('ADXR', 'ADXR G57') });
+    const handheld = new FakeAd610({ name: 'Lead HH', cid: 'ff2c0002000011dda000000eddcccccc', props: fakePortableProps('ADX2', 'Lead HH') });
+    await pack.listen();
+    await handheld.listen();
+    ad610.addPortable({ fctn: 'ADXR', uacn: 'ADXR G57', cid: pack.id, port: pack.controlPort });
+    ad610.addPortable({ fctn: 'ADX2', uacn: 'Lead HH', cid: handheld.id, port: handheld.controlPort });
     axt610.addPortable({ fctn: 'AXT200 G1', uacn: 'Lead', cid: 'ff2c0003000011dda000000eddcccccc' });
     axt610.addPortable({ fctn: 'AXT100 G1', uacn: 'AXT100 G1', cid: 'ff2c0004000011dda000000eddcccccc' });
-    simulators = { ad610, axt610 };
+    simulators = { ad610, axt610, pack, handheld };
     simulatorStarting = null;
     log('info', `simulated AD610 listening on ${SIM_HOST}:${ad610.controlPort}, AXT610 on ${SIM_HOST}:${axt610.controlPort}`);
   })();

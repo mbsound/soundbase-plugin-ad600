@@ -97,12 +97,17 @@ arriving, is shown at once.
 
 The settings dialog has two tabs. The channel tab lists the portables: how
 many packs and transmitters are on the access point, and a read-only row
-naming each with its model, which is what a ShowLink access point is for. The
+naming each with its model, which is what a ShowLink access point is for. On
+newer AD610 firmware each portable also has, beside it, **Prefers This Access
+Point** (a switch: on writes this access point's ID into the portable in
+Priority mode, off sets it back to Open; the portable reconnects to ShowLink to
+apply it), **Force off**, and what the portable prefers now, read from the
+portable itself over a short session of its own. The
 Device tab carries every setting of the unit, in sections that start folded:
 
 | Section | Settings |
 |---|---|
-| ShowLink | power (Normal or High), channel selection (Manual or Automatic), the manual channel (11–26), and on the AD610 the ShowLink network ID as four hexadecimal digits (`F.F.F.F`). Changing the network ID makes every pack and transmitter on the old one re-pair. On newer AD610 firmware also the Preferred Access Point ID (Open, or an ID from 0 to 254; the portables lose ShowLink briefly to apply a change, so SoundBase asks first), and **Force all portables off**; the channel tab then carries a **Force off** beside each portable. Each of these is offered only when the unit's firmware answers for it. |
+| ShowLink | power (Normal or High), channel selection (Manual or Automatic), the manual channel (11–26), and on the AD610 the ShowLink network ID as four hexadecimal digits (`F.F.F.F`). Changing the network ID makes every pack and transmitter on the old one re-pair. On newer AD610 firmware also the Preferred Access Point ID (Open, or an ID from 0 to 254; the portables lose ShowLink briefly to apply a change, so SoundBase asks first) and a force control: **Force all portables off**, or **Force all but those preferring this access point off**, which keeps every portable read to prefer this access point's ID and leaves on any whose preference could not be read. Several access points may carry the same ID: give every access point covering an area the one ID, and a portable preferring it stays on them as it moves. Each of these is offered only when the unit's firmware answers for it. |
 | Available Channels | one switch per channel 11 to 26, the channels the automatic choice may use; at least one stays on |
 
 | Network | IP mode and the static address, mask and gateway. These are held until **Apply network settings** and then sent together, the mode last, since a unit moved to another address drops this session; discovery finds it again. |

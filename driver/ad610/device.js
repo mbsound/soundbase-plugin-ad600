@@ -262,6 +262,31 @@ export class Ad610Device extends EventEmitter {
   }
 
   /**
+   * A raw SET to `addr`, committed (the unit answers the commit, or refuses) or bare (nothing
+   * answers; the read-back says). Returns `{ after, refused }`, `after` the bytes read back or null.
+   */
+  async setRaw(addr, bytes, { commit = true } = {}) {
+    let refused;
+    if (commit) {
+      try {
+        await this.#ask(addr, 'set', dmpPdu(DMP.SET, addr, bytes), { commit: true });
+      } catch (err) {
+        if (err instanceof WriteRefused) refused = err.reason;
+        else throw err;
+      }
+    } else {
+      await this.#requireSession().send(dmpPdu(DMP.SET, addr, bytes), { commit: false });
+    }
+    let after = null;
+    try {
+      after = await this.get(addr);
+    } catch {
+      // no read-back: unconfirmed
+    }
+    return { after, refused };
+  }
+
+  /**
    * An action: a committed SET to a write-only object, which has no value to read back. The unit
    * answers the commit, which is the only confirmation such an object gives; a reboot may drop the
    * session before it answers, which `tolerateSilence` accepts.
