@@ -90,16 +90,16 @@ test('the card adapter: joins the access point, reads it, lists its portables, w
   const opened = await adapter.open();
   assert.equal(opened.channelCount, 1);
   assert.deepEqual(opened.identity, { model: 'AD610', serial: 'AD610000001', firmware: null });
-  assert.deepEqual(opened.propertyGroups.map((g) => g.label), ['ShowLink', 'Network', 'Unit']);
+  assert.deepEqual(opened.propertyGroups.map((g) => g.label), ['ShowLink', 'Available Channels', 'Network', 'Unit']);
   assert.ok(opened.propertyGroups.every((g) => g.collapsed === true));
   const ids = opened.properties.map((p) => p.id);
-  for (const id of ['channelName', 'name', 'showLinkPower', 'channelMode', 'manualChannel', 'channelMask', 'networkId', 'ipMode', 'staticIp', 'staticSubnet', 'staticGateway', 'applyNetwork', 'reboot', 'identify']) assert.ok(ids.includes(id), id);
+  for (const id of ['channelName', 'name', 'showLinkPower', 'channelMode', 'manualChannel', 'channel11', 'channel26', 'portableCount', 'portable1', 'portable24', 'networkId', 'ipMode', 'staticIp', 'staticSubnet', 'staticGateway', 'applyNetwork', 'reboot', 'identify']) assert.ok(ids.includes(id), id);
   assert.equal(opened.properties.find((p) => p.id === 'currentChannel').access, 'readOnly');
   assert.deepEqual(opened.properties.find((p) => p.id === 'manualChannel').visibleWhen, { property: 'channelMode', in: ['Manual'] });
   assert.deepEqual(opened.properties.find((p) => p.id === 'staticSubnet').value, { type: 'string', maxLength: 15, format: 'subnetMask' });
   for (const p of opened.properties) {
     assert.ok(p.label, `${p.id} has a label`);
-    if (p.id !== 'channelName' && p.role !== 'identify') assert.ok(p.group, `${p.id} has a section`);
+    if (p.id !== 'channelName' && p.role !== 'identify' && !p.id.startsWith('portable')) assert.ok(p.group, `${p.id} has a section`);
   }
   // the controller answered the unit's own declaration
   const ctl = [...ap.controllers.values()][0];
@@ -121,8 +121,20 @@ test('the card adapter: joins the access point, reads it, lists its portables, w
   await adapter.setProperty({ propertyId: 'channelMode', value: 'Manual' });
   await adapter.setProperty({ propertyId: 'manualChannel', value: 20 });
   assert.equal(ap.get(0x0102010a)[0], 20);
-  await adapter.setProperty({ propertyId: 'channelMask', value: '11-15, 20' });
-  assert.equal(state[AD610_UNIT_KEY].channelMask, '11-15, 20');
+  // one switch per channel, writing the unit's mask; the last channel cannot be switched off
+  assert.deepEqual([state[AD610_UNIT_KEY].channel11, state[AD610_UNIT_KEY].channel26, card.portableCount, card.portable1, card.portable3], [true, true, 2, 'ADXR · ADXR G57', undefined]);
+  assert.deepEqual(opened.properties.find((p) => p.id === 'portable2').visibleWhen.in.slice(0, 3), [2, 3, 4]);
+  await adapter.setProperty({ propertyId: 'channel26', value: false });
+  assert.deepEqual([state[AD610_UNIT_KEY].channelMask, state[AD610_UNIT_KEY].channel26, ap.get(0x01020103).readUInt32BE(0)], ['11-25', false, 0x03fff800]);
+  await adapter.setProperty({ propertyId: 'channel26', value: true });
+  assert.equal(state[AD610_UNIT_KEY].channelMask, '11-26');
+  for (const n of [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]) await adapter.setProperty({ propertyId: `channel${n}`, value: false });
+  await assert.rejects(adapter.setProperty({ propertyId: 'channel26', value: false }), /at least one channel/);
+  await adapter.setProperty({ propertyId: 'channel11', value: true });
+  assert.equal(state[AD610_UNIT_KEY].channelMask, '11, 26');
+  // every setting on the Device tab; the channel tab carries only the portables, above any section
+  for (const p of opened.properties) assert.equal(p.scope, p.id.startsWith('portable') ? 'channel' : 'device', p.id);
+  assert.ok(opened.properties.filter((p) => p.scope === 'channel').every((p) => !p.group));
   await adapter.setProperty({ propertyId: 'networkId', value: 'B.E.E.F' });
   assert.equal(state[AD610_UNIT_KEY].networkId, 'B.E.E.F');
   await adapter.setProperty({ propertyId: 'channelName', channelIndex: 1, value: 'Stage L' });

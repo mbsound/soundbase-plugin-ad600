@@ -10,11 +10,14 @@ import { DEFAULT_DEVICE_PORT } from '../slp.js';
 import {
   AD610_BY_ID,
   AD610_GROUPS,
+  CHANNEL_MAX,
+  CHANNEL_MIN,
   MAX_PORTABLES,
   NETWORK_STAGED_IDS,
   hasProp,
   liveIdsFor,
   modelOf,
+  parseChannels,
   valueDescriptor,
   valueError,
 } from './properties.js';
@@ -27,6 +30,12 @@ export const APPLY_NETWORK = Object.freeze({ ready: 'Ready', go: 'Apply network 
 export const REBOOT = Object.freeze({ ready: 'Ready', go: 'Reboot the access point' });
 /** portables listed on the card; the count shows the rest */
 export const ROSTER_ROWS = 8;
+/** the ShowLink channels, one switch each in the dialog */
+const CHANNELS = Array.from({ length: CHANNEL_MAX - CHANNEL_MIN + 1 }, (_, i) => CHANNEL_MIN + i);
+const channelId = (n) => `channel${n}`;
+const CHANNEL_IDS = new Map(CHANNELS.map((n) => [channelId(n), n]));
+const portableId = (i) => `portable${i}`;
+const countFrom = (n) => Array.from({ length: MAX_PORTABLES - n + 1 }, (_, i) => n + i);
 const FIND_MS = 6_000;
 const FIND_WITH_CID_MS = 1_500;
 const ROSTER_MS = 2_000;
@@ -34,7 +43,11 @@ const noop = () => {};
 
 /**
  * The properties a host can set, as PropertyControl descriptors, and the read-only ones the
- * dialog shows; a property the model does not carry is left out.
+ * dialog shows; a property the model does not carry is left out. Every setting of the unit is
+ * device-scoped, on the Device tab; the channel tab carries only the portables, one read-only
+ * row per connected pack or transmitter, above any section so they are the first thing seen.
+ * The channel mask is offered as one switch per channel, since the contract has no multi-choice
+ * control.
  */
 export function ad610Properties(model = 'AD610') {
   const unit = (id, extra = {}) => {
@@ -52,13 +65,17 @@ export function ad610Properties(model = 'AD610') {
     };
   };
   return [
-    { id: 'channelName', scope: 'channel', access: 'readWrite', stateBinding: { key: 'channelName' }, value: { type: 'string', maxLength: 8 }, label: 'Name' },
+    { id: 'channelName', scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: ['channelName'] }, value: { type: 'string', maxLength: 8 }, label: 'Name' },
     unit('name', { stateBinding: { key: 'deviceName' } }),
     unit('showLinkPower'),
     unit('channelMode'),
     unit('manualChannel', { visibleWhen: { property: 'channelMode', in: ['Manual'] } }),
-    unit('channelMask'),
     unit('currentChannel', { group: 'showlink' }),
+    // the channels the automatic choice may use: one switch each, writing the unit's mask
+    ...CHANNELS.map((n) => ({ id: channelId(n), scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: [channelId(n)] }, value: { type: 'boolean' }, label: `Channel ${n}`, group: 'channels' })),
+    // every portable on the access point, on the channel tab: read-only rows shown while the count reaches them
+    { id: 'portableCount', scope: 'channel', access: 'readOnly', stateBinding: { key: AD610_KEY, path: ['portableCount'] }, value: { type: 'number', min: 0, max: MAX_PORTABLES, step: 1 }, label: 'Connected Portables' },
+    ...countFrom(1).map((i) => ({ id: portableId(i), scope: 'channel', access: 'readOnly', stateBinding: { key: AD610_KEY, path: [portableId(i)] }, value: { type: 'string', maxLength: 64 }, label: `Portable ${i}`, visibleWhen: { property: 'portableCount', in: countFrom(i) } })),
     // every pack and transmitter on the old id re-pairs: say so in the label
     unit('networkId', { label: 'ShowLink network ID (portables re-pair)' }),
     unit('currentIp', { group: 'network' }),
@@ -231,6 +248,15 @@ export class Ad610MonitoringAdapter {
     if (emit) this.emitAll();
   }
 
+  /** The channel mask the unit holds, as bits, from the text the state carries; null until read. */
+  #mask() {
+    try {
+      return typeof this.state.channelMask === 'string' ? parseChannels(this.state.channelMask) : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** A change the unit pushed. */
   applyChange(id, value) {
     if (this.closed) return;
@@ -280,9 +306,16 @@ export class Ad610MonitoringAdapter {
       card[`row${i + 1}`] = this.roster[i];
       card[`show${i + 1}`] = i < this.roster.length;
     }
+    card.portableCount = this.roster.length;
+    this.roster.forEach((text, i) => {
+      card[portableId(i + 1)] = text;
+    });
     for (const k of Object.keys(card)) if (card[k] === null || card[k] === undefined) delete card[k];
     emit(AD610_KEY, { channels: { 1: card } });
-    const unit = { ...s, applyNetwork: APPLY_NETWORK.ready, reboot: REBOOT.ready, identify: this.flashing, networkPending: Object.keys(this.staged).length > 0 };
+    const unit = { ...s, channelName: name, applyNetwork: APPLY_NETWORK.ready, reboot: REBOOT.ready, identify: this.flashing, networkPending: Object.keys(this.staged).length > 0 };
+    const mask = this.#mask();
+    if (mask !== null) for (const n of CHANNELS) unit[channelId(n)] = Boolean(mask & (1 << n));
+
     // a staged network setting shows what will be sent, until it is applied or cancelled
     for (const [id, value] of Object.entries(this.staged)) unit[id] = value;
     for (const k of Object.keys(unit)) if (unit[k] === null || unit[k] === undefined) delete unit[k];
@@ -334,6 +367,18 @@ export class Ad610MonitoringAdapter {
       this.staged = {};
       this.log('info', `${this.host}: network settings applied; if the access point moved to another address this session drops and discovery finds it again`);
       if (unit.connected) await this.refresh().catch(noop);
+      this.emitAll();
+      return;
+    }
+    if (CHANNEL_IDS.has(id)) {
+      if (typeof value !== 'boolean') throw bad('true or false');
+      const mask = this.#mask();
+      if (mask === null) throw new HttpError(503, 'device_unavailable', 'the available channels have not been read yet');
+      const next = value ? mask | (1 << CHANNEL_IDS.get(id)) : mask & ~(1 << CHANNEL_IDS.get(id));
+      if (!next) throw bad('at least one channel left on');
+      const result = await unit.write('channelMask', next >>> 0);
+      if (result.value !== null) this.state.channelMask = result.value;
+      if (result.refused !== undefined || !result.ok) this.log('warn', `${propertyId}: the access point did not take the channel change; it reads ${JSON.stringify(result.value)}`);
       this.emitAll();
       return;
     }

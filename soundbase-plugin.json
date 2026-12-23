@@ -235,10 +235,6 @@
           {
             "type": "control",
             "propertyId": "manualChannel"
-          },
-          {
-            "type": "control",
-            "propertyId": "channelMask"
           }
         ],
         "device": [
@@ -519,10 +515,6 @@
           {
             "type": "control",
             "propertyId": "manualChannel"
-          },
-          {
-            "type": "control",
-            "propertyId": "channelMask"
           }
         ],
         "device": [

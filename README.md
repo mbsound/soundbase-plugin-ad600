@@ -95,11 +95,16 @@ external DC), its network lock and a warning when a portable on it is one it
 does not support. What the unit pushes, such as a channel change or a portable
 arriving, is shown at once.
 
-The settings dialog carries, in sections that start folded:
+The settings dialog has two tabs. The channel tab lists the portables: how
+many packs and transmitters are on the access point, and a read-only row
+naming each with its model, which is what a ShowLink access point is for. The
+Device tab carries every setting of the unit, in sections that start folded:
 
 | Section | Settings |
 |---|---|
-| ShowLink | power (Normal or High), channel selection (Manual or Automatic), the manual channel (11–26), the channels the automatic choice may use (for example `11-15, 20`), and the ShowLink network ID as four hexadecimal digits (`F.F.F.F`). Changing the network ID makes every pack and transmitter on the old one re-pair. |
+| ShowLink | power (Normal or High), channel selection (Manual or Automatic), the manual channel (11–26), and on the AD610 the ShowLink network ID as four hexadecimal digits (`F.F.F.F`). Changing the network ID makes every pack and transmitter on the old one re-pair. |
+| Available Channels | one switch per channel 11 to 26, the channels the automatic choice may use; at least one stays on |
+
 | Network | IP mode and the static address, mask and gateway. These are held until **Apply network settings** and then sent together, the mode last, since a unit moved to another address drops this session; discovery finds it again. |
 | Unit | the Device ID (up to 8 characters), Identify (the unit's flash), and Reboot, which takes every portable on the access point off ShowLink until the unit is back. |
 

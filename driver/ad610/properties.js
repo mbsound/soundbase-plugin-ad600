@@ -82,6 +82,7 @@ export const NETWORK_STAGED_IDS = Object.freeze(['staticIp', 'staticSubnet', 'st
 /** The settings dialog's sections, in order; every one starts folded. */
 export const AD610_GROUPS = Object.freeze([
   { id: 'showlink', label: 'ShowLink', collapsed: true },
+  { id: 'channels', label: 'Available Channels', collapsed: true },
   { id: 'network', label: 'Network', collapsed: true },
   { id: 'unit', label: 'Unit', collapsed: true },
 ]);

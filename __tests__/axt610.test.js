@@ -70,7 +70,7 @@ test('discovery lists the AXT610 as its own product, and the card adapter serves
   const opened = await adapter.open();
   assert.deepEqual(opened.identity, { model: 'AXT610', serial: 'AXT610000001', firmware: null });
   const ids = opened.properties.map((p) => p.id);
-  for (const id of ['channelName', 'name', 'showLinkPower', 'channelMode', 'manualChannel', 'channelMask', 'ipMode', 'applyNetwork', 'reboot', 'identify']) assert.ok(ids.includes(id), id);
+  for (const id of ['channelName', 'name', 'showLinkPower', 'channelMode', 'manualChannel', 'channel11', 'portable1', 'ipMode', 'applyNetwork', 'reboot', 'identify']) assert.ok(ids.includes(id), id);
   assert.ok(!ids.includes('networkId'), 'no network id on an AXT610');
 
   assert.equal(state.deviceName, 'Stage AP');
