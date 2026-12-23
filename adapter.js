@@ -46,8 +46,12 @@ import {
   SlpBrowser,
   StaticDiscovery,
   localInterfaceFor,
+  parseAttrRplies,
+  gatewayFromAttributes,
+  portableFromAttributes,
 } from './driver/slp.js';
 import { Ad610MonitoringAdapter } from './driver/ad610/monitor.js';
+import { FakeAd610 } from './driver/fake-ad610.js';
 
 // The product this adapter announces its devices as. It MUST be a
 // `deviceTypeId` declared in soundbase-plugin.json — the shell warns and the
@@ -60,6 +64,66 @@ export const PRODUCT_AXT610 = 'plugin:shure-ad600/axt610';
 const ACCESS_POINT_PRODUCTS = Object.freeze({ AD610: PRODUCT_AD610, AXT610: PRODUCT_AXT610 });
 const accessPointProduct = (model) => ACCESS_POINT_PRODUCTS[model] ?? PRODUCT_AD610;
 const isAccessPoint = (product) => Object.values(ACCESS_POINT_PRODUCTS).includes(product);
+
+// ---------------------------------------------------------------------------
+// the simulated access points: an AD610 and an AXT610 on loopback, with portables, for trying the
+// cards with no hardware. On when the plugin setting `simulate` is, or SB_AD600_SIMULATE=1.
+// ---------------------------------------------------------------------------
+
+export const SIM_AD610_ID = 'sim:ad610';
+export const SIM_AXT610_ID = 'sim:axt610';
+/**
+ * The host keeps one device per address across every plugin, so each simulated unit is listed at a
+ * loopback address of its own that no other plugin's simulated unit uses. A label only: a simulated
+ * unit is always reached on 127.0.0.1.
+ */
+const SIM_AD610_HOST = '127.0.6.1';
+const SIM_AXT610_HOST = '127.0.6.2';
+const SIM_HOST = '127.0.0.1';
+let simulators = null; // { ad610: FakeAd610, axt610: FakeAd610 }
+let simulatorStarting = null;
+const simulateWanted = (pluginConfig) => pluginConfig?.simulate === true || process.env.SB_AD600_SIMULATE === '1';
+const isSimulatedDevice = (device) => String(device?.id ?? '').startsWith('sim:') || device?.config?.simulated === true;
+
+async function ensureSimulators() {
+  if (simulators) return simulators;
+  simulatorStarting ??= (async () => {
+    // a Device ID is at most eight characters
+    const ad610 = new FakeAd610({ name: 'SIM 610' });
+    const axt610 = new FakeAd610({ model: 'AXT610', name: 'SIM X610', cid: 'ax6100010000011dda000000eddccccc'.replace('x', 'a') });
+    await ad610.listen();
+    await axt610.listen();
+    ad610.addPortable({ fctn: 'ADXR', uacn: 'ADXR G57', cid: 'ff2c0001000011dda000000eddcccccc' });
+    ad610.addPortable({ fctn: 'ADX2', uacn: 'Lead HH', cid: 'ff2c0002000011dda000000eddcccccc' });
+    axt610.addPortable({ fctn: 'AXT200 G1', uacn: 'Lead', cid: 'ff2c0003000011dda000000eddcccccc' });
+    axt610.addPortable({ fctn: 'AXT100 G1', uacn: 'AXT100 G1', cid: 'ff2c0004000011dda000000eddcccccc' });
+    simulators = { ad610, axt610 };
+    simulatorStarting = null;
+    log('info', `simulated AD610 listening on ${SIM_HOST}:${ad610.controlPort}, AXT610 on ${SIM_HOST}:${axt610.controlPort}`);
+  })();
+  await simulatorStarting;
+  return simulators;
+}
+
+/** The running simulated units, `{ ad610, axt610 }`, or null until simulation is on (tests). */
+export const getSimulators = () => simulators;
+
+/** Stops the simulated units (tests). */
+export async function stopSimulators() {
+  const fakes = simulators;
+  simulators = null;
+  if (fakes) await Promise.all(Object.values(fakes).map((f) => f.close()));
+}
+
+/** What a simulated unit's advert would tell the browse: itself, and its portables. */
+function simulatedDiscovery(fake) {
+  const records = () => parseAttrRplies(fake.advert());
+  return {
+    findGateway: async () => gatewayFromAttributes(records()[0], SIM_HOST),
+    portablesOf: () => records().slice(1).map((r) => portableFromAttributes(r, SIM_HOST)).filter(Boolean),
+    hold: () => () => {},
+  };
+}
 // a session on loopback, for tests: no advert, short waits
 const FAST_SESSION = { advertGapMs: 20, connectTimeoutMs: 3000, sendGapMs: 2 };
 
@@ -294,7 +358,15 @@ function discovery() {
  * heard; the listener shuts itself down when the calls stop, so an idle plugin
  * does no network I/O.
  */
-export async function discoverDevices() {
+export async function discoverDevices(pluginConfig = {}) {
+  const simulated = [];
+  if (simulateWanted(pluginConfig)) {
+    const { ad610, axt610 } = await ensureSimulators();
+    simulated.push(
+      { id: SIM_AD610_ID, name: 'AD610 (simulated)', product: PRODUCT_AD610, transport: { kind: 'simulated', host: SIM_AD610_HOST, port: ad610.controlPort }, config: { host: SIM_AD610_HOST, simulated: true } },
+      { id: SIM_AXT610_ID, name: 'AXT610 (simulated)', product: PRODUCT_AXT610, transport: { kind: 'simulated', host: SIM_AXT610_HOST, port: axt610.controlPort }, config: { host: SIM_AXT610_HOST, simulated: true } }
+    );
+  }
   const service = discovery();
   service.touch();
   const analyzers = service.devices().map((unit) => ({
@@ -312,7 +384,7 @@ export async function discoverDevices() {
     product: accessPointProduct(unit.model),
     transport: { kind: 'network', host: unit.host, port: unit.port },
   }));
-  return analyzers.concat(gateways);
+  return simulated.concat(analyzers, gateways);
 }
 
 // ---------------------------------------------------------------------------
@@ -680,6 +752,26 @@ export function createMonitoringAdapter(device, pluginConfig = {}) {
   if (!isAccessPoint(device?.product)) {
     throw new Error(`${device?.product ?? 'this product'} is not a monitored device of this plugin; the AD600 is a spectrum analyzer`);
   }
+  const model = device.product === PRODUCT_AXT610 ? 'AXT610' : 'AD610';
+  if (isSimulatedDevice(device)) {
+    // a simulated unit is always reached on loopback, whatever address it is listed at
+    const fakeOf = () => ensureSimulators().then((s) => (model === 'AXT610' ? s.axt610 : s.ad610));
+    const lazy = {
+      findGateway: (...args) => fakeOf().then((f) => simulatedDiscovery(f).findGateway(...args)),
+      portablesOf: () => (simulators ? simulatedDiscovery(model === 'AXT610' ? simulators.axt610 : simulators.ad610).portablesOf() : []),
+      hold: () => () => {},
+    };
+    return new Ad610MonitoringAdapter(device, {
+      host: SIM_HOST,
+      cid: null,
+      model,
+      discovery: lazy,
+      timings: FAST_SESSION,
+      advert: false,
+      localIp: SIM_HOST,
+      log: (level, message) => log(level, `[${device?.id ?? 'ad610'}] ${message}`),
+    });
+  }
   let host = null;
   let cid = null;
   let hostError = null;
@@ -694,7 +786,7 @@ export function createMonitoringAdapter(device, pluginConfig = {}) {
     host,
     cid,
     hostError,
-    model: device.product === PRODUCT_AXT610 ? 'AXT610' : 'AD610',
+    model,
     discovery: discovery(),
     timings: fast ? FAST_SESSION : undefined,
     advert: !fast,

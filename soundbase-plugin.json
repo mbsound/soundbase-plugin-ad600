@@ -666,5 +666,14 @@
       "scope": "device",
       "op": "replace"
     }
+  ],
+  "pluginConfigFields": [
+    {
+      "id": "simulate",
+      "type": "checkbox",
+      "label": "Simulate the access points",
+      "default": false,
+      "help": "Adds a simulated AD610 and AXT610 on this computer, each with portables, for trying the cards with no hardware. They never talk to a real device."
+    }
   ]
 }

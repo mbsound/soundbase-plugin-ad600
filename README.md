@@ -81,7 +81,11 @@ monitored devices rather than analyzers. An access point on the network appears
 in the device picker by itself, as `<its name> (<its address>)`, beside the
 AD600s; to add one by hand, give its IP address. The two are one driver: the
 AXT610 has no ShowLink network ID and no unsupported-device flag, and its card
-and settings leave those out.
+and settings leave those out. The plugin setting **Simulate the access points**
+adds a simulated AD610 and AXT610, each with portables, for trying the cards
+with no hardware. They are listed at loopback addresses of their own (127.0.6.1
+and 127.0.6.2), since SoundBase keeps one device per address across every
+plugin.
 
 One card shows the unit: its current ShowLink channel, whether the channel is
 chosen by hand or automatically, the ShowLink power, how many portables it
