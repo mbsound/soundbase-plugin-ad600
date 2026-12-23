@@ -28,6 +28,10 @@ export const AD610_KEY = 'x.shure-ad600.ad610';
 export const AD610_UNIT_KEY = 'x.shure-ad600.ad610Unit';
 export const APPLY_NETWORK = Object.freeze({ ready: 'Ready', go: 'Apply network settings', cancel: 'Cancel' });
 export const REBOOT = Object.freeze({ ready: 'Ready', go: 'Reboot the access point' });
+/** newer AD610 firmware: every portable off ShowLink, or one portable off, by its row */
+export const FORCE_ALL = Object.freeze({ ready: 'Ready', go: 'Force all portables off' });
+export const FORCE_OFF = Object.freeze({ ready: 'Ready', go: 'Force off' });
+const forceId = (i) => `forcePortable${i}`;
 /** portables listed on the card; the count shows the rest */
 export const ROSTER_ROWS = 8;
 /** the ShowLink channels, one switch each in the dialog */
@@ -49,10 +53,10 @@ const noop = () => {};
  * The channel mask is offered as one switch per channel, since the contract has no multi-choice
  * control.
  */
-export function ad610Properties(model = 'AD610') {
+export function ad610Properties(model = 'AD610', lacking = new Set()) {
   const unit = (id, extra = {}) => {
     const prop = AD610_BY_ID.get(id);
-    if (!hasProp(prop, model)) return null;
+    if (!hasProp(prop, model) || lacking.has(id)) return null;
     return {
       id: prop.id,
       scope: 'device',
@@ -64,6 +68,8 @@ export function ad610Properties(model = 'AD610') {
       ...extra,
     };
   };
+  // the force-off commands came with the preferred host id: a firmware without that has none of them
+  const force = hasProp(AD610_BY_ID.get('forceLeave'), model) && !lacking.has('preferredHostId');
   return [
     { id: 'channelName', scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: ['channelName'] }, value: { type: 'string', maxLength: 8 }, label: 'Name' },
     unit('name', { stateBinding: { key: 'deviceName' } }),
@@ -75,9 +81,17 @@ export function ad610Properties(model = 'AD610') {
     ...CHANNELS.map((n) => ({ id: channelId(n), scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: [channelId(n)] }, value: { type: 'boolean' }, label: `Channel ${n}`, group: 'channels' })),
     // every portable on the access point, on the channel tab: read-only rows shown while the count reaches them
     { id: 'portableCount', scope: 'channel', access: 'readOnly', stateBinding: { key: AD610_KEY, path: ['portableCount'] }, value: { type: 'number', min: 0, max: MAX_PORTABLES, step: 1 }, label: 'Connected Portables' },
-    ...countFrom(1).map((i) => ({ id: portableId(i), scope: 'channel', access: 'readOnly', stateBinding: { key: AD610_KEY, path: [portableId(i)] }, value: { type: 'string', maxLength: 64 }, label: `Portable ${i}`, visibleWhen: { property: 'portableCount', in: countFrom(i) } })),
+    // the capacity beside the count fills the dialog's second column, so each portable sits beside its own Force off
+    { id: 'portableCapacity', scope: 'channel', access: 'readOnly', stateBinding: { key: AD610_KEY, path: ['portableCapacity'] }, value: { type: 'number', min: 0, max: 255, step: 1 }, label: 'Portable Capacity' },
+    ...countFrom(1).flatMap((i) => [
+      { id: portableId(i), scope: 'channel', access: 'readOnly', stateBinding: { key: AD610_KEY, path: [portableId(i)] }, value: { type: 'string', maxLength: 64 }, label: `Portable ${i}`, visibleWhen: { property: 'portableCount', in: countFrom(i) } },
+      // newer AD610 firmware: the portable in that row can be taken off ShowLink
+      ...(force ? [{ id: forceId(i), scope: 'channel', access: 'readWrite', stateBinding: { key: AD610_KEY, path: [forceId(i)] }, value: { type: 'enum', options: Object.values(FORCE_OFF) }, label: `Force Portable ${i} Off`, visibleWhen: { property: 'portableCount', in: countFrom(i) } }] : []),
+    ]),
     // every pack and transmitter on the old id re-pairs: say so in the label
     unit('networkId', { label: 'ShowLink network ID (portables re-pair)' }),
+    unit('preferredHostId'),
+    ...(force ? [{ id: 'forceAllLeave', scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: ['forceAllLeave'] }, value: { type: 'enum', options: Object.values(FORCE_ALL) }, label: 'Force All Portables Off', group: 'showlink' }] : []),
     unit('currentIp', { group: 'network' }),
     unit('currentSubnet', { group: 'network' }),
     unit('currentGateway', { group: 'network' }),
@@ -124,6 +138,7 @@ export class Ad610MonitoringAdapter {
     this.state = {};
     this.staged = {};
     this.roster = [];
+    this.rosterCids = [];
     this.flashing = false;
     this.rebooting = false;
     this.release = null;
@@ -180,6 +195,7 @@ export class Ad610MonitoringAdapter {
     await unit.subscribe(liveIdsFor(this.model)).catch((err) => this.log('warn', `subscribe: ${err.message}`));
     // keep the browse listening: the portables come from the unit's adverts
     this.release = this.discovery.hold?.() ?? null;
+    if (unit.lacking.size) this.log('info', `${this.host}: this firmware lacks ${[...unit.lacking].join(', ')}; those rows are left out`);
     this.ready = true;
     this.pollTimer = setInterval(() => this.refresh().catch(noop), this.pollIntervalMs);
     this.pollTimer.unref?.();
@@ -187,7 +203,7 @@ export class Ad610MonitoringAdapter {
     this.rosterTimer.unref?.();
     return {
       channelCount: 1,
-      properties: ad610Properties(this.model),
+      properties: ad610Properties(this.model, unit.lacking),
       propertyGroups: AD610_GROUPS.map((g) => ({ ...g })),
       identity: { model: this.identity.model ?? this.model, serial: this.identity.serial ?? undefined, firmware: null },
     };
@@ -243,9 +259,19 @@ export class Ad610MonitoringAdapter {
     if (this.closed) return;
     const list = this.discovery.portablesOf?.(this.host) ?? [];
     const text = list.map(portableText);
+    this.rosterCids = list.map((p) => p.cid);
     if (JSON.stringify(text) === JSON.stringify(this.roster)) return;
     this.roster = text;
     if (emit) this.emitAll();
+  }
+
+  /** Whether the force-off commands exist: an AD610 whose firmware holds the preferred host id. */
+  #force() {
+    return hasProp(AD610_BY_ID.get('forceLeave'), this.model) && !this.unit?.lacking.has('preferredHostId');
+  }
+
+  #requireForce(propertyId) {
+    if (!this.#force()) throw new HttpError(400, 'unknown_property', `No setting ${propertyId} on this ${this.model}`);
   }
 
   /** The channel mask the unit holds, as bits, from the text the state carries; null until read. */
@@ -307,12 +333,15 @@ export class Ad610MonitoringAdapter {
       card[`show${i + 1}`] = i < this.roster.length;
     }
     card.portableCount = this.roster.length;
+    card.portableCapacity = s.maxAssociated ?? MAX_PORTABLES;
+    const force = this.#force();
     this.roster.forEach((text, i) => {
       card[portableId(i + 1)] = text;
+      if (force) card[forceId(i + 1)] = FORCE_OFF.ready;
     });
     for (const k of Object.keys(card)) if (card[k] === null || card[k] === undefined) delete card[k];
     emit(AD610_KEY, { channels: { 1: card } });
-    const unit = { ...s, channelName: name, applyNetwork: APPLY_NETWORK.ready, reboot: REBOOT.ready, identify: this.flashing, networkPending: Object.keys(this.staged).length > 0 };
+    const unit = { ...s, channelName: name, applyNetwork: APPLY_NETWORK.ready, reboot: REBOOT.ready, ...(force ? { forceAllLeave: FORCE_ALL.ready } : {}), identify: this.flashing, networkPending: Object.keys(this.staged).length > 0 };
     const mask = this.#mask();
     if (mask !== null) for (const n of CHANNELS) unit[channelId(n)] = Boolean(mask & (1 << n));
 
@@ -370,6 +399,28 @@ export class Ad610MonitoringAdapter {
       this.emitAll();
       return;
     }
+    if (id === 'forceAllLeave') {
+      if (value === FORCE_ALL.ready) return;
+      if (value !== FORCE_ALL.go) throw bad(Object.values(FORCE_ALL).join(', '));
+      this.#requireForce(id);
+      this.log('warn', `${this.host}: every portable is being forced off ShowLink`);
+      await unit.pulse('forceAllLeave');
+      this.emitAll();
+      return;
+    }
+    const force = /^forcePortable(\d+)$/.exec(id);
+    if (force) {
+      if (value === FORCE_OFF.ready) return;
+      if (value !== FORCE_OFF.go) throw bad(Object.values(FORCE_OFF).join(', '));
+      this.#requireForce(id);
+      const row = Number(force[1]);
+      const cid = this.rosterCids[row - 1];
+      if (!cid) throw new HttpError(400, 'bad_value', `no portable in row ${row}`);
+      this.log('warn', `${this.host}: ${this.roster[row - 1]} is being forced off ShowLink`);
+      await unit.pulse('forceLeave', { payload: Buffer.from(cid, 'hex') });
+      this.emitAll();
+      return;
+    }
     if (CHANNEL_IDS.has(id)) {
       if (typeof value !== 'boolean') throw bad('true or false');
       const mask = this.#mask();
@@ -383,7 +434,7 @@ export class Ad610MonitoringAdapter {
       return;
     }
     const prop = AD610_BY_ID.get(id);
-    if (!prop?.write || !hasProp(prop, this.model)) throw new HttpError(400, 'unknown_property', `No setting ${propertyId} on the ${this.model}`);
+    if (!prop?.write || !hasProp(prop, this.model) || unit.lacking.has(id)) throw new HttpError(400, 'unknown_property', `No setting ${propertyId} on this ${this.model}`);
     const reason = valueError(prop, value);
     if (reason) throw bad(reason);
     if (prop.staged) {

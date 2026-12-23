@@ -102,7 +102,7 @@ Device tab carries every setting of the unit, in sections that start folded:
 
 | Section | Settings |
 |---|---|
-| ShowLink | power (Normal or High), channel selection (Manual or Automatic), the manual channel (11–26), and on the AD610 the ShowLink network ID as four hexadecimal digits (`F.F.F.F`). Changing the network ID makes every pack and transmitter on the old one re-pair. |
+| ShowLink | power (Normal or High), channel selection (Manual or Automatic), the manual channel (11–26), and on the AD610 the ShowLink network ID as four hexadecimal digits (`F.F.F.F`). Changing the network ID makes every pack and transmitter on the old one re-pair. On newer AD610 firmware also the preferred host ID, and **Force all portables off**; the channel tab then carries a **Force off** beside each portable. Each of these is offered only when the unit's firmware answers for it. |
 | Available Channels | one switch per channel 11 to 26, the channels the automatic choice may use; at least one stays on |
 
 | Network | IP mode and the static address, mask and gateway. These are held until **Apply network settings** and then sent together, the mode last, since a unit moved to another address drops this session; discovery finds it again. |

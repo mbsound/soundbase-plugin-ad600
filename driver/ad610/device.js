@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { DMP, dmpBatch, dmpPdu } from '../acn/pdu.js';
 import { AcnSession } from '../acn/session.js';
 import { localInterfaceFor } from '../acn/netutil.js';
-import { AD610_BY_ADDR, AD610_BY_ID, decodeValue, encodeValue, modelOf, readIdsFor } from './properties.js';
+import { AD610_BY_ADDR, AD610_BY_ID, AD610_NEWER_IDS, decodeValue, encodeValue, hasProp, modelOf, readIdsFor } from './properties.js';
 
 const REQUEST_TIMEOUT_MS = 3000;
 const BATCH = 8;
@@ -52,6 +52,8 @@ export class Ad610Device extends EventEmitter {
     this.session = null;
     this.pending = new Map(); // addr -> [{ kind, resolve, reject, timer }]
     this.values = new Map(); // addr -> Buffer, the last value heard
+    // the newer settings this firmware lacks: never read, shown or written. Settled at connect.
+    this.lacking = new Set(AD610_NEWER_IDS);
     this.timeouts = 0;
     this.closed = false;
     this.lost = false;
@@ -91,6 +93,11 @@ export class Ad610Device extends EventEmitter {
     }
     const got = await this.readIds(['model', 'name', 'serial']);
     this.model = modelOf(got.values.model) ?? this.model;
+    // one read of each newer setting this model can carry: only a value in reply means the firmware holds it
+    const newer = AD610_NEWER_IDS.filter((id) => hasProp(AD610_BY_ID.get(id), this.model));
+    this.lacking = new Set();
+    const probe = newer.length ? await this.readIds(newer) : { values: {} };
+    this.lacking = new Set(newer.filter((id) => probe.values[id] === null));
     return { model: got.values.model ?? this.model, name: got.values.name ?? null, serial: got.values.serial ?? null };
   }
 
@@ -195,7 +202,7 @@ export class Ad610Device extends EventEmitter {
    * Reads properties by id, a few in flight at once: `{ values: { id: value|null }, unanswered, asked }`.
    */
   async readIds(ids, { concurrency = 4 } = {}) {
-    const props = ids.map((id) => AD610_BY_ID.get(id)).filter((p) => p && p.type !== 'action');
+    const props = ids.filter((id) => !this.lacking.has(id)).map((id) => AD610_BY_ID.get(id)).filter((p) => p && p.type !== 'action');
     const values = {};
     let unanswered = 0;
     const queue = [...props];
@@ -234,7 +241,7 @@ export class Ad610Device extends EventEmitter {
    */
   async write(id, value) {
     const prop = AD610_BY_ID.get(id);
-    if (!prop?.write) throw new RangeError(`${id} is not a setting of the access point`);
+    if (!prop?.write || this.lacking.has(id)) throw new RangeError(`${id} is not a setting of this access point`);
     const bytes = encodeValue(prop, value);
     let refused;
     try {
@@ -259,11 +266,19 @@ export class Ad610Device extends EventEmitter {
    * answers the commit, which is the only confirmation such an object gives; a reboot may drop the
    * session before it answers, which `tolerateSilence` accepts.
    */
-  async pulse(id, { tolerateSilence = false } = {}) {
+  async pulse(id, { tolerateSilence = false, payload = null } = {}) {
     const prop = AD610_BY_ID.get(id);
     if (prop?.type !== 'action') throw new RangeError(`${id} is not an action of the access point`);
+    // the newer actions came with the preferred host id: a firmware without that has none of them
+    if (prop.newer && this.lacking.has('preferredHostId')) throw new RangeError(`${id} is not an action of this access point`);
+    let bytes = Buffer.of(1);
+    if (prop.payload === 'none') bytes = Buffer.alloc(0);
+    else if (prop.payload === 'cid') {
+      if (!Buffer.isBuffer(payload) || payload.length !== 16) throw new RangeError(`${id} takes a 16-byte component id`);
+      bytes = payload;
+    }
     try {
-      await this.#ask(prop.addr, 'set', dmpPdu(DMP.SET, prop.addr, Buffer.of(1)), { commit: true });
+      await this.#ask(prop.addr, 'set', dmpPdu(DMP.SET, prop.addr, bytes), { commit: true });
     } catch (err) {
       if (!tolerateSilence || err instanceof WriteRefused) throw err;
     }

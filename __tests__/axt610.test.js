@@ -36,7 +36,7 @@ const until = async (probe, ms, what) => {
 test('the property map knows what an AXT610 does not carry', () => {
   assert.deepEqual([modelOf('Shure AXT610'), modelOf('AD610'), modelOf('plugin:shure-ad600/axt610'), modelOf('AD600')], ['AXT610', 'AD610', 'AXT610', null]);
   const missing = propsFor('AD610').filter((p) => !propsFor('AXT610').includes(p)).map((p) => p.id);
-  assert.deepEqual(missing, ['networkId', 'unsupportedDevice', 'proxied']);
+  assert.deepEqual(missing, ['networkId', 'preferredHostId', 'forceLeave', 'forceAllLeave', 'unsupportedDevice', 'proxied']);
   assert.ok(!readIdsFor('AXT610').includes('networkId'));
   assert.ok(!liveIdsFor('AXT610').includes('proxied') && liveIdsFor('AXT610').includes('currentChannel'));
   const store = ad610Defaults({ model: 'AXT610' });
@@ -72,6 +72,7 @@ test('discovery lists the AXT610 as its own product, and the card adapter serves
   const ids = opened.properties.map((p) => p.id);
   for (const id of ['channelName', 'name', 'showLinkPower', 'channelMode', 'manualChannel', 'channel11', 'portable1', 'ipMode', 'applyNetwork', 'reboot', 'identify']) assert.ok(ids.includes(id), id);
   assert.ok(!ids.includes('networkId'), 'no network id on an AXT610');
+  assert.ok(!ids.includes('preferredHostId') && !ids.includes('forceAllLeave') && !ids.includes('forcePortable1'), 'no preferred host id or force-off on an AXT610');
 
   assert.equal(state.deviceName, 'Stage AP');
   const card = state[AD610_KEY].channels[1];
@@ -86,7 +87,7 @@ test('discovery lists the AXT610 as its own product, and the card adapter serves
   await adapter.setProperty({ propertyId: 'showLinkPower', value: 'High' });
   assert.equal(state[AD610_UNIT_KEY].showLinkPower, 'High');
   assert.deepEqual(ap.writes.at(-1), { addr: 0x0102010d, value: Buffer.of(2), committed: true });
-  await assert.rejects(adapter.setProperty({ propertyId: 'networkId', value: 'B.E.E.F' }), /No setting networkId on the AXT610/);
+  await assert.rejects(adapter.setProperty({ propertyId: 'networkId', value: 'B.E.E.F' }), /No setting networkId on this AXT610/);
   await adapter.setProperty({ propertyId: 'channelName', channelIndex: 1, value: 'Stage R' });
   assert.equal(state.deviceName, 'Stage R');
 });

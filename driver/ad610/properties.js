@@ -21,6 +21,8 @@ const num = (type, min, max, step = 1, extra = {}) => ({ type, min, max, step, .
  *   action   a write-only object: writing 1 does something, there is nothing to read back
  *   group    the dialog section of a setting
  *   models   the access points that carry it; left out, every one does
+ *   newer    newer firmware only: read once at connect, and left out of everything when refused
+ *   payload  an action's SET payload: 'none' (empty), 'cid' (a 16-byte component id); else one byte
  */
 export const AD610_PROPS = Object.freeze([
   // --- the unit
@@ -50,6 +52,10 @@ export const AD610_PROPS = Object.freeze([
   { id: 'maxAssociated', label: 'Portable capacity', addr: 0x01021003, ...num('u8', 0, 255) },
   // every pack and transmitter on this network id re-pairs when it changes
   { id: 'networkId', label: 'ShowLink network ID', addr: 0x01021025, type: 'hex16', write: true, group: 'showlink', models: ['AD610'] },
+  // newer AD610 firmware: the host id portables may prefer, and commands that take portables off ShowLink
+  { id: 'preferredHostId', label: 'Preferred Host ID', addr: 0x01021040, ...num('u8', 0, 255), write: true, group: 'showlink', models: ['AD610'], newer: true },
+  { id: 'forceLeave', label: 'Force Portable Off', addr: 0x01021051, type: 'action', payload: 'cid', models: ['AD610'], newer: true },
+  { id: 'forceAllLeave', label: 'Force All Portables Off', addr: 0x01021052, type: 'action', payload: 'none', models: ['AD610'], newer: true },
   { id: 'unsupportedDevice', label: 'Unsupported device', addr: 0x01021030, ...bool, models: ['AD610'] },
   { id: 'acnStatus', label: 'Control network', addr: 0x01030000, ...enumOf({ 0: 'No other ACN device on the network', 1: 'Other ACN devices discovered' }) },
   { id: 'proxied', label: 'Proxied devices', addr: 0x01030300, ...num('u16', 0, 65535), models: ['AD610'] },
@@ -74,6 +80,8 @@ export const readIdsFor = (model) => propsFor(model).filter((p) => p.type !== 'a
 /** What moves on its own: pushed by the access point once subscribed, and re-read every refresh. */
 const LIVE_IDS = Object.freeze(['currentChannel', 'associated', 'proxied', 'powerSource', 'networkLock', 'unsupportedDevice', 'acnStatus', 'currentIp', 'currentSubnet', 'currentGateway', 'uptime']);
 export const liveIdsFor = (model) => LIVE_IDS.filter((id) => hasProp(AD610_BY_ID.get(id), model));
+/** The newer firmware's readable properties: probed once at connect, per model. */
+export const AD610_NEWER_IDS = Object.freeze(AD610_PROPS.filter((p) => p.newer && p.type !== 'action').map((p) => p.id));
 export const AD610_READ_IDS = Object.freeze(readIdsFor('AD610'));
 export const AD610_LIVE_IDS = Object.freeze(liveIdsFor('AD610'));
 /** The network settings, held until Apply: the static fields first, the mode last. */
@@ -270,7 +278,7 @@ export function ad610Defaults(overrides = {}) {
     ipMode: 0, currentIp: '192.0.2.9', currentSubnet: '255.255.255.0', currentGateway: '192.0.2.1',
     staticIp: '192.168.1.20', staticSubnet: '255.255.255.0', staticGateway: '0.0.0.0',
     channelMask: 0x07fff800, channelMode: 1, currentChannel: 25, manualChannel: 25, showLinkPower: 0,
-    associated: 0, maxAssociated: MAX_PORTABLES, networkId: 'FFFF', unsupportedDevice: false, acnStatus: 1, proxied: 0, powerSource: 4, networkLock: false,
+    associated: 0, maxAssociated: MAX_PORTABLES, networkId: 'FFFF', preferredHostId: 255, unsupportedDevice: false, acnStatus: 1, proxied: 0, powerSource: 4, networkLock: false,
     ...overrides,
   };
   const store = new Map();

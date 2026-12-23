@@ -41,7 +41,9 @@ const NO_ADDRESS_REPLY = Buffer.from([0x70, 0x06, DMP.GET_REPLY, 0x00, 0x00, 0x0
 const SUBSCRIBE = 7;
 const SUB_ACCEPT = 12;
 const SUB_REJECT = 13;
-const ACTIONS = new Map(['reboot', 'flash', 'stopFlash'].map((id) => [AD610_BY_ID.get(id).addr, id]));
+const ACTIONS = new Map(['reboot', 'flash', 'stopFlash', 'forceLeave', 'forceAllLeave'].map((id) => [AD610_BY_ID.get(id).addr, id]));
+/** the actions newer AD610 firmware added; older firmware, and an AXT610, refuse them as not a property */
+const NEWER_ACTIONS = new Set(['forceLeave', 'forceAllLeave']);
 const cidText = (hex) => [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-').toUpperCase();
 
 export class FakeAd610 extends EventEmitter {
@@ -51,6 +53,7 @@ export class FakeAd610 extends EventEmitter {
    * @param {string} [options.host]
    * @param {string} [options.cid] 32 hex digits
    * @param {string} [options.model='AD610'] 'AD610' or 'AXT610': what it advertises and which properties it has
+   * @param {boolean} [options.newer=true] newer firmware: the preferred host id and the force-off commands; false is older firmware, which refuses those addresses
    * @param {string} [options.name] the Device ID the unit carries
    * @param {Map<number, Buffer>} [options.props]
    * @param {boolean} [options.echoSets=true] answer a committed SET with an EVENT, as an AD4Q does
@@ -58,14 +61,16 @@ export class FakeAd610 extends EventEmitter {
    * @param {number} [options.advertMs=100]
    * @param {number} [options.restartMs=400] how long a reboot keeps the unit off the network
    */
-  constructor({ slpPort, host = '127.0.0.1', cid = 'ad610001000011dda000000eddcccccc', model = 'AD610', name = model, props, echoSets = true, declares = true, advertMs = 100, restartMs = 400 } = {}) {
+  constructor({ slpPort, host = '127.0.0.1', cid = 'ad610001000011dda000000eddcccccc', model = 'AD610', name = model, props, echoSets = true, declares = true, advertMs = 100, restartMs = 400, newer = true } = {}) {
     super();
     this.slpPort = slpPort;
     this.host = host;
     this.cid = Buffer.from(cid, 'hex');
     this.model = modelOf(model) ?? 'AD610';
     this.name = name;
+    this.newer = newer;
     this.props = props ?? ad610Defaults({ name, model: this.model });
+    if (!newer) this.props.delete(AD610_BY_ID.get('preferredHostId').addr);
     this.echoSets = echoSets;
     this.declares = declares;
     this.advertMs = advertMs;
@@ -83,6 +88,7 @@ export class FakeAd610 extends EventEmitter {
     this.restarts = 0;
     this.flashing = false;
     this.writes = []; // every SET, `{ addr, value, committed }`
+    this.gets = []; // every GET, by address
     this.actions = []; // every action pulsed, by id
     this.joins = 0;
     this.ignoredJoins = 0;
@@ -277,17 +283,21 @@ export class FakeAd610 extends EventEmitter {
       if (addr === null || addr === undefined) continue;
       const entry = this.props.get(addr);
       if (vector === DMP.GET) {
+        this.gets.push(addr);
         replies.push(entry ? dmpPdu(DMP.GET_REPLY, addr, entry) : dmpPdu(DMP.GET_FAIL, addr, Buffer.of(FAIL_NOT_A_PROPERTY)));
       } else if (vector === SUBSCRIBE) {
         if (entry) ctl.subscribed.add(addr);
         replies.push(entry ? dmpPdu(SUB_ACCEPT, addr) : dmpPdu(SUB_REJECT, addr, Buffer.of(FAIL_NOT_A_PROPERTY)));
       } else if (vector === DMP.SET) {
         this.writes.push({ addr, value: Buffer.from(value), committed });
-        const action = ACTIONS.get(addr);
+        const known = ACTIONS.get(addr);
+        const action = known && NEWER_ACTIONS.has(known) && !(this.newer && this.model === 'AD610') ? null : known;
         if (action) {
           this.actions.push(action);
           if (action === 'flash') this.flashing = true;
           if (action === 'stopFlash') this.flashing = false;
+          if (action === 'forceLeave') this.removePortable(Buffer.from(value).toString('hex'));
+          if (action === 'forceAllLeave') for (const cid of [...this.portables.keys()]) this.removePortable(cid);
           if (committed) replies.push(NO_ADDRESS_REPLY);
           if (action === 'reboot') this.restart({ afterMs: 30 });
           continue;
