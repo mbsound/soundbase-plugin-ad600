@@ -141,8 +141,12 @@ test('the card adapter: joins the access point, reads it, lists its portables, w
   await adapter.setProperty({ propertyId: 'networkId', value: 'B.E.E.F' });
   assert.equal(state[AD610_UNIT_KEY].networkId, 'B.E.E.F');
   // newer firmware: the preferred host id, and portables forced off ShowLink one by one or all at once
+  const hostId = opened.properties.find((p) => p.id === 'preferredHostId');
+  assert.deepEqual([hostId.label, hostId.effects, hostId.value.options.slice(0, 3), hostId.value.labels], ['Preferred Access Point ID', ['communicationRestart'], [255, 0, 1], { 255: 'Open' }]);
   await adapter.setProperty({ propertyId: 'preferredHostId', value: 3 });
   assert.equal(state[AD610_UNIT_KEY].preferredHostId, 3);
+  await adapter.setProperty({ propertyId: 'preferredHostId', value: 255 });
+  assert.equal(state[AD610_UNIT_KEY].preferredHostId, 255);
   assert.deepEqual(opened.properties.find((p) => p.id === 'forcePortable2').visibleWhen, { property: 'portableCount', in: Array.from({ length: 23 }, (_, i) => i + 2) });
   assert.equal(state[AD610_KEY].channels[1].forcePortable2, 'Ready');
   await adapter.setProperty({ propertyId: 'forcePortable2', channelIndex: 1, value: FORCE_OFF.go });

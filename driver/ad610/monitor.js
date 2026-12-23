@@ -18,6 +18,7 @@ import {
   liveIdsFor,
   modelOf,
   parseChannels,
+  preferredIdValue,
   valueDescriptor,
   valueError,
 } from './properties.js';
@@ -90,7 +91,8 @@ export function ad610Properties(model = 'AD610', lacking = new Set()) {
     ]),
     // every pack and transmitter on the old id re-pairs: say so in the label
     unit('networkId', { label: 'ShowLink network ID (portables re-pair)' }),
-    unit('preferredHostId'),
+    // the portables using ShowLink lose their connection briefly to apply a change: the host confirms first
+    unit('preferredHostId', { value: preferredIdValue(), effects: ['communicationRestart'] }),
     ...(force ? [{ id: 'forceAllLeave', scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: ['forceAllLeave'] }, value: { type: 'enum', options: Object.values(FORCE_ALL) }, label: 'Force All Portables Off', group: 'showlink' }] : []),
     unit('currentIp', { group: 'network' }),
     unit('currentSubnet', { group: 'network' }),
@@ -444,6 +446,7 @@ export class Ad610MonitoringAdapter {
       return;
     }
     if (id === 'networkId') this.log('warn', `${this.host}: changing the ShowLink network ID; every pack and transmitter on the old one re-pairs`);
+    if (id === 'preferredHostId') this.log('warn', `${this.host}: changing the preferred access point ID; the portables on ShowLink lose their connection briefly to apply it`);
     const result = await unit.write(id, value);
     if (result.value !== null) this.state[id] = result.value;
     if (result.refused !== undefined) this.log('warn', `${propertyId}: the access point refused ${JSON.stringify(value)} (SET_FAIL ${result.refused})`);

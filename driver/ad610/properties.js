@@ -53,7 +53,8 @@ export const AD610_PROPS = Object.freeze([
   // every pack and transmitter on this network id re-pairs when it changes
   { id: 'networkId', label: 'ShowLink network ID', addr: 0x01021025, type: 'hex16', write: true, group: 'showlink', models: ['AD610'] },
   // newer AD610 firmware: the host id portables may prefer, and commands that take portables off ShowLink
-  { id: 'preferredHostId', label: 'Preferred Host ID', addr: 0x01021040, ...num('u8', 0, 255), write: true, group: 'showlink', models: ['AD610'], newer: true },
+  // the access point's own ID, which its portables may prefer: Open (255 on the wire) or 0 to 254
+  { id: 'preferredHostId', label: 'Preferred Access Point ID', addr: 0x01021040, ...num('u8', 0, 255), write: true, group: 'showlink', models: ['AD610'], newer: true },
   { id: 'forceLeave', label: 'Force Portable Off', addr: 0x01021051, type: 'action', payload: 'cid', models: ['AD610'], newer: true },
   { id: 'forceAllLeave', label: 'Force All Portables Off', addr: 0x01021052, type: 'action', payload: 'none', models: ['AD610'], newer: true },
   { id: 'unsupportedDevice', label: 'Unsupported device', addr: 0x01021030, ...bool, models: ['AD610'] },
@@ -80,6 +81,12 @@ export const readIdsFor = (model) => propsFor(model).filter((p) => p.type !== 'a
 /** What moves on its own: pushed by the access point once subscribed, and re-read every refresh. */
 const LIVE_IDS = Object.freeze(['currentChannel', 'associated', 'proxied', 'powerSource', 'networkLock', 'unsupportedDevice', 'acnStatus', 'currentIp', 'currentSubnet', 'currentGateway', 'uptime']);
 export const liveIdsFor = (model) => LIVE_IDS.filter((id) => hasProp(AD610_BY_ID.get(id), model));
+/**
+ * The preferred access point ID as the dialog offers it: Open (any; 255 on the wire) first, then
+ * the IDs 0 to 254. A command still carries the number.
+ */
+export const PREFERRED_ID_OPEN = 255;
+export const preferredIdValue = () => ({ type: 'enum', options: [PREFERRED_ID_OPEN, ...Array.from({ length: PREFERRED_ID_OPEN }, (_, i) => i)], labels: { [PREFERRED_ID_OPEN]: 'Open' } });
 /** The newer firmware's readable properties: probed once at connect, per model. */
 export const AD610_NEWER_IDS = Object.freeze(AD610_PROPS.filter((p) => p.newer && p.type !== 'action').map((p) => p.id));
 export const AD610_READ_IDS = Object.freeze(readIdsFor('AD610'));
