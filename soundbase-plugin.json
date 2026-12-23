@@ -355,6 +355,286 @@
           }
         ]
       }
+    },
+    {
+      "deviceTypeId": "plugin:shure-ad600/axt610",
+      "manufacturer": {
+        "id": "shure",
+        "name": "Shure"
+      },
+      "model": {
+        "id": "axt610",
+        "name": "AXT610",
+        "displayName": "Shure AXT610"
+      },
+      "family": {
+        "id": "axient",
+        "name": "Axient"
+      },
+      "capabilities": {
+        "name": true,
+        "identify": true,
+        "deviceProperties": true
+      },
+      "traits": {
+        "isRackDevice": true,
+        "channelCount": 1
+      },
+      "layout": {
+        "channel": [
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.channel",
+            "label": "ShowLink channel",
+            "format": "text"
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.channelMode",
+            "label": "Channel selection",
+            "format": "text"
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.showLinkPower",
+            "label": "ShowLink power",
+            "format": "text"
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.connected",
+            "label": "Portables",
+            "format": "text"
+          },
+          {
+            "type": "indicator",
+            "bind": "x.shure-ad600.ad610.networkLock",
+            "label": "Network lock",
+            "tone": "info",
+            "region": "detail"
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.powerSource",
+            "label": "Power",
+            "format": "text",
+            "region": "detail"
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.row1",
+            "label": "Portable 1",
+            "format": "text",
+            "region": "detail",
+            "visibleWhen": {
+              "bind": "x.shure-ad600.ad610.show1",
+              "equals": true
+            }
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.row2",
+            "label": "Portable 2",
+            "format": "text",
+            "region": "detail",
+            "visibleWhen": {
+              "bind": "x.shure-ad600.ad610.show2",
+              "equals": true
+            }
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.row3",
+            "label": "Portable 3",
+            "format": "text",
+            "region": "detail",
+            "visibleWhen": {
+              "bind": "x.shure-ad600.ad610.show3",
+              "equals": true
+            }
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.row4",
+            "label": "Portable 4",
+            "format": "text",
+            "region": "detail",
+            "visibleWhen": {
+              "bind": "x.shure-ad600.ad610.show4",
+              "equals": true
+            }
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.row5",
+            "label": "Portable 5",
+            "format": "text",
+            "region": "detail",
+            "visibleWhen": {
+              "bind": "x.shure-ad600.ad610.show5",
+              "equals": true
+            }
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.row6",
+            "label": "Portable 6",
+            "format": "text",
+            "region": "detail",
+            "visibleWhen": {
+              "bind": "x.shure-ad600.ad610.show6",
+              "equals": true
+            }
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.row7",
+            "label": "Portable 7",
+            "format": "text",
+            "region": "detail",
+            "visibleWhen": {
+              "bind": "x.shure-ad600.ad610.show7",
+              "equals": true
+            }
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610.row8",
+            "label": "Portable 8",
+            "format": "text",
+            "region": "detail",
+            "visibleWhen": {
+              "bind": "x.shure-ad600.ad610.show8",
+              "equals": true
+            }
+          },
+          {
+            "type": "control",
+            "propertyId": "showLinkPower"
+          },
+          {
+            "type": "control",
+            "propertyId": "channelMode"
+          },
+          {
+            "type": "control",
+            "propertyId": "manualChannel"
+          },
+          {
+            "type": "control",
+            "propertyId": "channelMask"
+          }
+        ],
+        "device": [
+          {
+            "type": "value",
+            "bind": "deviceName",
+            "label": "Access point"
+          },
+          {
+            "type": "indicator",
+            "bind": "connection.connected",
+            "label": "Link",
+            "tone": "success"
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610Unit.model",
+            "label": "Model",
+            "format": "text"
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610Unit.serial",
+            "label": "Serial",
+            "format": "text"
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610Unit.uptime",
+            "label": "Up",
+            "format": "text"
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610Unit.powerSource",
+            "label": "Power",
+            "format": "text"
+          },
+          {
+            "type": "value",
+            "bind": "x.shure-ad600.ad610Unit.acnStatus",
+            "label": "Control network",
+            "format": "text"
+          },
+          {
+            "type": "group",
+            "label": "Network",
+            "direction": "column",
+            "children": [
+              {
+                "type": "value",
+                "bind": "x.shure-ad600.ad610Unit.currentIp",
+                "label": "IP address",
+                "format": "text"
+              },
+              {
+                "type": "value",
+                "bind": "x.shure-ad600.ad610Unit.currentSubnet",
+                "label": "Subnet mask",
+                "format": "text"
+              },
+              {
+                "type": "value",
+                "bind": "x.shure-ad600.ad610Unit.currentGateway",
+                "label": "Gateway",
+                "format": "text"
+              },
+              {
+                "type": "value",
+                "bind": "x.shure-ad600.ad610Unit.mac",
+                "label": "MAC",
+                "format": "text"
+              },
+              {
+                "type": "control",
+                "propertyId": "ipMode"
+              },
+              {
+                "type": "control",
+                "propertyId": "staticIp"
+              },
+              {
+                "type": "control",
+                "propertyId": "staticSubnet"
+              },
+              {
+                "type": "control",
+                "propertyId": "staticGateway"
+              },
+              {
+                "type": "control",
+                "propertyId": "applyNetwork",
+                "label": "Apply network settings"
+              }
+            ]
+          },
+          {
+            "type": "control",
+            "propertyId": "name",
+            "label": "Device ID"
+          },
+          {
+            "type": "control",
+            "propertyId": "identify",
+            "label": "Identify (flash)"
+          },
+          {
+            "type": "control",
+            "propertyId": "reboot"
+          }
+        ]
+      }
     }
   ],
   "deviceConfigFields": [

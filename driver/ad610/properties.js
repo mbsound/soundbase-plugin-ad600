@@ -1,7 +1,10 @@
-// The AD610 ShowLink access point's property map: every address the plugin reads or writes,
-// with its encoding, range or labels, and whether it is a setting. The access point has no
-// channels of its own; everything here is addressed plainly.
+// The ShowLink access points' property map: every address the plugin reads or writes, with its
+// encoding, range or labels, and whether it is a setting. The AD610 and the AXT610 share it; a
+// property the AXT610 does not carry names the models that do. An access point has no channels
+// of its own; everything here is addressed plainly.
 
+/** The access points this map describes. */
+export const ACCESS_POINT_MODELS = Object.freeze(['AD610', 'AXT610']);
 export const AD610_NAME_MAX = 8;
 /** ShowLink runs on the 2.4 GHz channels 11 to 26. */
 export const CHANNEL_MIN = 11;
@@ -17,6 +20,7 @@ const num = (type, min, max, step = 1, extra = {}) => ({ type, min, max, step, .
  *   write    a setting the plugin offers for editing (`staged`: held until Apply)
  *   action   a write-only object: writing 1 does something, there is nothing to read back
  *   group    the dialog section of a setting
+ *   models   the access points that carry it; left out, every one does
  */
 export const AD610_PROPS = Object.freeze([
   // --- the unit
@@ -42,23 +46,36 @@ export const AD610_PROPS = Object.freeze([
   { id: 'currentChannel', label: 'Current channel', addr: 0x01020109, ...num('u8', CHANNEL_MIN, CHANNEL_MAX) },
   { id: 'manualChannel', label: 'Manual channel', addr: 0x0102010a, ...num('u8', CHANNEL_MIN, CHANNEL_MAX), write: true, group: 'showlink' },
   { id: 'showLinkPower', label: 'ShowLink power', addr: 0x0102010d, ...enumOf({ 0: 'Normal', 2: 'High' }), write: true, group: 'showlink' },
-  { id: 'associated', label: 'Connected portables', addr: 0x01021000, ...num('u8', 0, MAX_PORTABLES) },
+  { id: 'associated', label: 'Connected portables', addr: 0x01021000, ...num('u8', 0, 255) },
   { id: 'maxAssociated', label: 'Portable capacity', addr: 0x01021003, ...num('u8', 0, 255) },
   // every pack and transmitter on this network id re-pairs when it changes
-  { id: 'networkId', label: 'ShowLink network ID', addr: 0x01021025, type: 'hex16', write: true, group: 'showlink' },
-  { id: 'unsupportedDevice', label: 'Unsupported device', addr: 0x01021030, ...bool },
+  { id: 'networkId', label: 'ShowLink network ID', addr: 0x01021025, type: 'hex16', write: true, group: 'showlink', models: ['AD610'] },
+  { id: 'unsupportedDevice', label: 'Unsupported device', addr: 0x01021030, ...bool, models: ['AD610'] },
   { id: 'acnStatus', label: 'Control network', addr: 0x01030000, ...enumOf({ 0: 'No other ACN device on the network', 1: 'Other ACN devices discovered' }) },
-  { id: 'proxied', label: 'Proxied devices', addr: 0x01030300, ...num('u16', 0, MAX_PORTABLES) },
+  { id: 'proxied', label: 'Proxied devices', addr: 0x01030300, ...num('u16', 0, 65535), models: ['AD610'] },
   { id: 'powerSource', label: 'Power', addr: 0x010f0001, ...enumOf({ 2: 'External DC', 4: 'PoE' }) },
   { id: 'networkLock', label: 'Network lock', addr: 0x01200011, ...bool },
 ]);
 
 export const AD610_BY_ID = new Map(AD610_PROPS.map((p) => [p.id, p]));
 export const AD610_BY_ADDR = new Map(AD610_PROPS.map((p) => [p.addr, p]));
-/** Everything that can be read, in one pass. */
-export const AD610_READ_IDS = Object.freeze(AD610_PROPS.filter((p) => p.type !== 'action').map((p) => p.id));
+
+/** The model word of what a unit reports as its model, or of a product: 'AD610', 'AXT610', or null. */
+export function modelOf(text) {
+  const word = /\b(AXT610|AD610)\b/i.exec(String(text ?? ''))?.[1];
+  return word ? word.toUpperCase() : null;
+}
+/** Whether `model` carries `prop`. */
+export const hasProp = (prop, model) => !prop.models || prop.models.includes(model);
+/** The properties of one model. */
+export const propsFor = (model) => AD610_PROPS.filter((p) => hasProp(p, model));
+/** Everything a model can be read for, in one pass. */
+export const readIdsFor = (model) => propsFor(model).filter((p) => p.type !== 'action').map((p) => p.id);
 /** What moves on its own: pushed by the access point once subscribed, and re-read every refresh. */
-export const AD610_LIVE_IDS = Object.freeze(['currentChannel', 'associated', 'proxied', 'powerSource', 'networkLock', 'unsupportedDevice', 'acnStatus', 'currentIp', 'currentSubnet', 'currentGateway', 'uptime']);
+const LIVE_IDS = Object.freeze(['currentChannel', 'associated', 'proxied', 'powerSource', 'networkLock', 'unsupportedDevice', 'acnStatus', 'currentIp', 'currentSubnet', 'currentGateway', 'uptime']);
+export const liveIdsFor = (model) => LIVE_IDS.filter((id) => hasProp(AD610_BY_ID.get(id), model));
+export const AD610_READ_IDS = Object.freeze(readIdsFor('AD610'));
+export const AD610_LIVE_IDS = Object.freeze(liveIdsFor('AD610'));
 /** The network settings, held until Apply: the static fields first, the mode last. */
 export const NETWORK_STAGED_IDS = Object.freeze(['staticIp', 'staticSubnet', 'staticGateway', 'ipMode']);
 
@@ -241,10 +258,14 @@ export function valueDescriptor(prop) {
   }
 }
 
-/** A plausible access point, as a property store for the fake: `{ id: value }` overrides take the ids above. */
+/**
+ * A plausible access point, as a property store for the fake: `{ id: value }` overrides take the
+ * ids above. `model` picks which properties exist: an AXT610 store has none of the AD610-only ones.
+ */
 export function ad610Defaults(overrides = {}) {
+  const model = modelOf(overrides.model) ?? 'AD610';
   const values = {
-    model: 'AD610', serial: 'AD610000001', name: 'AD610', uptime: '3 days 02:11:40',
+    model, serial: `${model}000001`, name: model, uptime: '3 days 02:11:40',
     ipMode: 0, currentIp: '192.0.2.9', currentSubnet: '255.255.255.0', currentGateway: '192.0.2.1',
     staticIp: '192.168.1.20', staticSubnet: '255.255.255.0', staticGateway: '0.0.0.0',
     channelMask: 0x07fff800, channelMode: 1, currentChannel: 25, manualChannel: 25, showLinkPower: 0,
@@ -252,7 +273,7 @@ export function ad610Defaults(overrides = {}) {
     ...overrides,
   };
   const store = new Map();
-  for (const prop of AD610_PROPS) {
+  for (const prop of propsFor(model)) {
     if (!(prop.id in values)) continue;
     if (prop.type === 'mac') {
       store.set(prop.addr, Buffer.from(String(values[prop.id]).replaceAll(':', ''), 'hex'));

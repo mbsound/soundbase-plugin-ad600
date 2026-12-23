@@ -82,17 +82,20 @@ const endpointOf = (attrs, sender) => {
   return host ? { host, port: sdt ? Number(sdt[2]) : DEFAULT_DEVICE_PORT } : null;
 };
 
-/** Advert attributes → the AD610 access point they describe, or null. The model tag, never the editable name. */
+const GATEWAY = /^(?:shure\s+)?(AD610|AXT610)$/i;
+
+/** Advert attributes → the access point they describe (an AD610 or an AXT610), or null. The model tag, never the editable name. */
 export function gatewayFromAttributes(attrs, sender) {
-  if (!attrs || !/^(?:shure\s+)?ad610$/i.test((attrs['acn-fctn'] ?? '').trim())) return null;
+  const model = GATEWAY.exec((attrs?.['acn-fctn'] ?? '').trim())?.[1]?.toUpperCase();
+  if (!model) return null;
   const cid = hexOnly(attrs.cid).toLowerCase();
   if (cid.length !== 32) return null;
   const endpoint = endpointOf(attrs, sender);
   if (!endpoint) return null;
-  return { ...endpoint, cid, model: 'AD610', name: attrs['acn-uacn'] || 'AD610' };
+  return { ...endpoint, cid, model, name: attrs['acn-uacn'] || model };
 }
 
-const PORTABLE = /^(?:shure\s+)?(ADXR|ADX1M|ADX1S|ADX1|ADX2FD|ADX2|ADX3|AD3|AD1|AD2)(?=$|[\s_-])/i;
+const PORTABLE = /^(?:shure\s+)?(ADXR|ADX1M|ADX1S|ADX1|ADX2FD|ADX2|ADX3|AD3|AD1|AD2|AXT100|AXT200|AXT210)(?=$|[\s_-])/i;
 
 /** Advert attributes → a portable an access point proxies (a pack or a transmitter), or null. */
 export function portableFromAttributes(attrs, sender) {

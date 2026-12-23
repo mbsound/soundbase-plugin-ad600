@@ -1,4 +1,4 @@
-// One AD610 access point: a held-open ACN session, typed reads and writes with read-back,
+// One access point, AD610 or AXT610: a held-open ACN session, typed reads and writes with read-back,
 // and the property changes the unit pushes. A write is a committed SET: the unit answers it
 // (an EVENT echo, or a SET_FAIL), and what it then holds is read back regardless.
 
@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { DMP, dmpBatch, dmpPdu } from '../acn/pdu.js';
 import { AcnSession } from '../acn/session.js';
 import { localInterfaceFor } from '../acn/netutil.js';
-import { AD610_BY_ADDR, AD610_BY_ID, AD610_READ_IDS, decodeValue, encodeValue } from './properties.js';
+import { AD610_BY_ADDR, AD610_BY_ID, decodeValue, encodeValue, modelOf, readIdsFor } from './properties.js';
 
 const REQUEST_TIMEOUT_MS = 3000;
 const BATCH = 8;
@@ -33,16 +33,17 @@ export class WriteRefused extends Error {
 export class Ad610Device extends EventEmitter {
   /**
    * @param {{
-   *   host: string, port: number, cid: string, localIp?: string|null, advert?: boolean,
+   *   host: string, port: number, cid: string, model?: string, localIp?: string|null, advert?: boolean,
    *   timings?: object, requestTimeoutMs?: number, log?: (level: string, message: string) => void,
-   * }} options
+   * }} options `model` ('AD610' or 'AXT610') is what the advert said; the unit's own answer replaces it at connect
    */
-  constructor({ host, port, cid, localIp = null, advert = true, timings, requestTimeoutMs = REQUEST_TIMEOUT_MS, log = noop }) {
+  constructor({ host, port, cid, model = 'AD610', localIp = null, advert = true, timings, requestTimeoutMs = REQUEST_TIMEOUT_MS, log = noop }) {
     super();
     this.host = host;
     this.port = port;
     this.cid = String(cid).replace(/[^0-9a-f]/gi, '').toLowerCase();
-    if (this.cid.length !== 32) throw new Error('an AD610 needs its 32-digit component id, from its own advert');
+    if (this.cid.length !== 32) throw new Error('an access point needs its 32-digit component id, from its own advert');
+    this.model = modelOf(model) ?? 'AD610';
     this.localIp = localIp;
     this.advert = advert;
     this.timings = timings;
@@ -89,7 +90,8 @@ export class Ad610Device extends EventEmitter {
       throw err;
     }
     const got = await this.readIds(['model', 'name', 'serial']);
-    return { model: got.values.model ?? 'AD610', name: got.values.name ?? null, serial: got.values.serial ?? null };
+    this.model = modelOf(got.values.model) ?? this.model;
+    return { model: got.values.model ?? this.model, name: got.values.name ?? null, serial: got.values.serial ?? null };
   }
 
   #lost(err) {
@@ -212,8 +214,9 @@ export class Ad610Device extends EventEmitter {
     return { values, unanswered, asked: props.length };
   }
 
+  /** Everything this model carries, in one pass. */
   readAll() {
-    return this.readIds(AD610_READ_IDS);
+    return this.readIds(readIdsFor(this.model));
   }
 
   /** Asks the unit to push changes to these properties. */

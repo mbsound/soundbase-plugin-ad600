@@ -74,12 +74,14 @@ Things that are different from other analyzers:
   length; when it runs out the plugin starts another, and the trace pauses
   while it does. `SB_AD600_SESSION_SECS` changes the length.
 
-## The AD610 access point
+## The AD610 and AXT610 access points
 
-The plugin also serves the AD610 ShowLink access point, as a monitored device
-rather than an analyzer. An AD610 on the network appears in the device picker
-by itself, as `<its name> (<its address>)`, beside the AD600s; to add one by
-hand, give its IP address.
+The plugin also serves the ShowLink access points, the AD610 and the AXT610, as
+monitored devices rather than analyzers. An access point on the network appears
+in the device picker by itself, as `<its name> (<its address>)`, beside the
+AD600s; to add one by hand, give its IP address. The two are one driver: the
+AXT610 has no ShowLink network ID and no unsupported-device flag, and its card
+and settings leave those out.
 
 One card shows the unit: its current ShowLink channel, whether the channel is
 chosen by hand or automatically, the ShowLink power, how many portables it
@@ -100,10 +102,10 @@ The settings dialog carries, in sections that start folded:
 Every write is read back, and the card shows what the unit holds, whether or
 not that is what was asked.
 
-Nothing in the AD610 support has been run against a real access point. Its
-addresses and values come from the unit's own description; the first things
-to confirm on one are a setting written and read back, and that the unit
-lists no stale session after the plugin leaves.
+Nothing in the access point support has been run against a real AD610 or
+AXT610. Their addresses and values come from the units' own descriptions; the
+first things to confirm on one are a setting written and read back, and that
+the unit lists no stale session after the plugin leaves.
 
 ## Known limits
 

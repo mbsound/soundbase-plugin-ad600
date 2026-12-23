@@ -1,4 +1,4 @@
-// The AD610 on the SoundBase contract: one card for the access point, showing its ShowLink
+// An access point, AD610 or AXT610, on the SoundBase contract: one card for it, showing its ShowLink
 // channel, mode and power, how many portables it carries and which, its power source and
 // network lock, with the ShowLink, network and unit settings writable from the settings dialog.
 // State is read on a timer and updated at once by what the unit pushes; the portables come
@@ -10,9 +10,11 @@ import { DEFAULT_DEVICE_PORT } from '../slp.js';
 import {
   AD610_BY_ID,
   AD610_GROUPS,
-  AD610_LIVE_IDS,
   MAX_PORTABLES,
   NETWORK_STAGED_IDS,
+  hasProp,
+  liveIdsFor,
+  modelOf,
   valueDescriptor,
   valueError,
 } from './properties.js';
@@ -30,10 +32,14 @@ const FIND_WITH_CID_MS = 1_500;
 const ROSTER_MS = 2_000;
 const noop = () => {};
 
-/** The properties a host can set, as PropertyControl descriptors, and the read-only ones the dialog shows. */
-export function ad610Properties() {
+/**
+ * The properties a host can set, as PropertyControl descriptors, and the read-only ones the
+ * dialog shows; a property the model does not carry is left out.
+ */
+export function ad610Properties(model = 'AD610') {
   const unit = (id, extra = {}) => {
     const prop = AD610_BY_ID.get(id);
+    if (!hasProp(prop, model)) return null;
     return {
       id: prop.id,
       scope: 'device',
@@ -65,7 +71,7 @@ export function ad610Properties() {
     { id: 'applyNetwork', scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: ['applyNetwork'] }, value: { type: 'enum', options: Object.values(APPLY_NETWORK) }, label: 'Network settings', group: 'network' },
     { id: 'reboot', scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: ['reboot'] }, value: { type: 'enum', options: Object.values(REBOOT) }, label: 'Reboot', group: 'unit' },
     { id: 'identify', scope: 'device', access: 'readWrite', stateBinding: { key: AD610_UNIT_KEY, path: ['identify'] }, value: { type: 'boolean' }, label: 'Identify', role: 'identify' },
-  ];
+  ].filter(Boolean);
 }
 
 /** A portable as the card words it: its model and the name its advert carries. */
@@ -77,16 +83,18 @@ export class Ad610MonitoringAdapter {
    * @param {object} options
    * @param {string|null} options.host the access point's address
    * @param {string|null} options.cid its component id, when the project holds one
+   * @param {string} [options.model='AD610'] which access point the product says it is; the unit's own answer wins
    * @param {Error|null} [options.hostError]
    * @param {object} options.discovery the SLP browser: the unit's advert and its portables
    * @param {object} [options.timings] session timings (tests)
    * @param {boolean} [options.advert=true] advertise this controller before joining
    * @param {string|null} [options.localIp]
    */
-  constructor(device, { host, cid = null, hostError = null, discovery, timings, advert = true, localIp = null, pollIntervalMs = 5000, log = noop }) {
+  constructor(device, { host, cid = null, model = 'AD610', hostError = null, discovery, timings, advert = true, localIp = null, pollIntervalMs = 5000, log = noop }) {
     this.device = device;
     this.host = host;
     this.cid = cid;
+    this.model = modelOf(model) ?? 'AD610';
     this.hostError = hostError;
     this.discovery = discovery;
     this.timings = timings;
@@ -128,28 +136,31 @@ export class Ad610MonitoringAdapter {
     // the component id and port come from the unit's own advert; a configured id is the fallback
     const heard = await this.discovery.findGateway(this.host, this.cid ? FIND_WITH_CID_MS : FIND_MS);
     if (!heard && !this.cid) {
-      throw new Error(`No AD610 is advertising at ${this.host}. Check that it is powered on and on the same network (subnet) as this computer.`);
+      throw new Error(`No ${this.model} is advertising at ${this.host}. Check that it is powered on and on the same network (subnet) as this computer.`);
     }
     const unit = new Ad610Device({
       host: this.host,
       port: heard?.port ?? DEFAULT_DEVICE_PORT,
       cid: heard?.cid ?? this.cid,
+      model: modelOf(heard?.model) ?? this.model,
       localIp: this.localIp,
       advert: this.advert,
       timings: this.timings,
       log: (level, message) => this.log(level, message),
     });
     unit.on('prop', ({ id, value }) => this.applyChange(id, value));
-    unit.on('lost', (err) => this.fatal(new Error(this.rebooting ? `the access point at ${this.host} is restarting; discovery will find it again` : `the session with the AD610 at ${this.host} dropped (${err?.message ?? err})`)));
+    unit.on('lost', (err) => this.fatal(new Error(this.rebooting ? `the access point at ${this.host} is restarting; discovery will find it again` : `the session with the ${this.model} at ${this.host} dropped (${err?.message ?? err})`)));
     this.unit = unit;
     this.identity = await unit.connect();
+    // the unit's own model word decides which properties it has
+    this.model = unit.model;
     if (this.openError) throw this.openError;
     if (this.closed) throw new Error('closed while connecting');
     this.onState?.('connection', { connected: true, since: new Date().toISOString() });
     await this.refresh({ initial: true });
     if (this.openError) throw this.openError;
     if (this.closed || !unit.connected) throw new Error('the access point disconnected during the first read');
-    await unit.subscribe(AD610_LIVE_IDS).catch((err) => this.log('warn', `subscribe: ${err.message}`));
+    await unit.subscribe(liveIdsFor(this.model)).catch((err) => this.log('warn', `subscribe: ${err.message}`));
     // keep the browse listening: the portables come from the unit's adverts
     this.release = this.discovery.hold?.() ?? null;
     this.ready = true;
@@ -159,9 +170,9 @@ export class Ad610MonitoringAdapter {
     this.rosterTimer.unref?.();
     return {
       channelCount: 1,
-      properties: ad610Properties(),
+      properties: ad610Properties(this.model),
       propertyGroups: AD610_GROUPS.map((g) => ({ ...g })),
-      identity: { model: this.identity.model ?? 'AD610', serial: this.identity.serial ?? undefined, firmware: null },
+      identity: { model: this.identity.model ?? this.model, serial: this.identity.serial ?? undefined, firmware: null },
     };
   }
 
@@ -193,10 +204,10 @@ export class Ad610MonitoringAdapter {
     if (this.polling) return this.polling;
     if (!this.unit?.connected) return null;
     this.polling = (async () => {
-      const read = initial ? await this.unit.readAll() : await this.unit.readIds(AD610_LIVE_IDS);
+      const read = initial ? await this.unit.readAll() : await this.unit.readIds(liveIdsFor(this.model));
       if (this.closed) return;
       if (read.unanswered === read.asked) {
-        this.fatal(new Error(`the AD610 at ${this.host} stopped answering`));
+        this.fatal(new Error(`the ${this.model} at ${this.host} stopped answering`));
         return;
       }
       for (const [k, v] of Object.entries(read.values)) if (v !== null) this.state[k] = v;
@@ -251,7 +262,7 @@ export class Ad610MonitoringAdapter {
   emitAll() {
     const emit = (key, value) => this.onState?.(key, value);
     const s = this.state;
-    const name = s.name ?? this.identity?.name ?? 'AD610';
+    const name = s.name ?? this.identity?.name ?? this.model;
     emit('deviceName', name);
     emit('channelName', { channels: { 1: name } });
     const card = {
@@ -280,7 +291,7 @@ export class Ad610MonitoringAdapter {
 
   async setProperty({ propertyId, value }) {
     const unit = this.unit;
-    if (!unit?.connected) throw new HttpError(503, 'device_unavailable', `no live session with the AD610 at ${this.host}`);
+    if (!unit?.connected) throw new HttpError(503, 'device_unavailable', `no live session with the ${this.model} at ${this.host}`);
     const bad = (expected) => new HttpError(400, 'bad_value', `${propertyId} expects ${expected}`);
     const id = propertyId === 'channelName' ? 'name' : propertyId;
     if (id === 'identify') {
@@ -327,7 +338,7 @@ export class Ad610MonitoringAdapter {
       return;
     }
     const prop = AD610_BY_ID.get(id);
-    if (!prop?.write) throw new HttpError(400, 'unknown_property', `No setting ${propertyId} on the AD610`);
+    if (!prop?.write || !hasProp(prop, this.model)) throw new HttpError(400, 'unknown_property', `No setting ${propertyId} on the ${this.model}`);
     const reason = valueError(prop, value);
     if (reason) throw bad(reason);
     if (prop.staged) {

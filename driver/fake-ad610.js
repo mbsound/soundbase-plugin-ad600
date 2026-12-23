@@ -25,7 +25,7 @@ import {
   sdtMessages,
 } from './acn/pdu.js';
 import { buildAttrRply } from './slp.js';
-import { AD610_BY_ID, ad610Defaults } from './ad610/properties.js';
+import { AD610_BY_ID, ad610Defaults, modelOf } from './ad610/properties.js';
 
 const noop = () => {};
 const PLAIN = 2;
@@ -50,6 +50,7 @@ export class FakeAd610 extends EventEmitter {
    * @param {number} options.slpPort the loopback port a browser listens on; adverts go there
    * @param {string} [options.host]
    * @param {string} [options.cid] 32 hex digits
+   * @param {string} [options.model='AD610'] 'AD610' or 'AXT610': what it advertises and which properties it has
    * @param {string} [options.name] the Device ID the unit carries
    * @param {Map<number, Buffer>} [options.props]
    * @param {boolean} [options.echoSets=true] answer a committed SET with an EVENT, as an AD4Q does
@@ -57,13 +58,14 @@ export class FakeAd610 extends EventEmitter {
    * @param {number} [options.advertMs=100]
    * @param {number} [options.restartMs=400] how long a reboot keeps the unit off the network
    */
-  constructor({ slpPort, host = '127.0.0.1', cid = 'ad610001000011dda000000eddcccccc', name = 'AD610', props, echoSets = true, declares = true, advertMs = 100, restartMs = 400 } = {}) {
+  constructor({ slpPort, host = '127.0.0.1', cid = 'ad610001000011dda000000eddcccccc', model = 'AD610', name = model, props, echoSets = true, declares = true, advertMs = 100, restartMs = 400 } = {}) {
     super();
     this.slpPort = slpPort;
     this.host = host;
     this.cid = Buffer.from(cid, 'hex');
+    this.model = modelOf(model) ?? 'AD610';
     this.name = name;
-    this.props = props ?? ad610Defaults({ name });
+    this.props = props ?? ad610Defaults({ name, model: this.model });
     this.echoSets = echoSets;
     this.declares = declares;
     this.advertMs = advertMs;
@@ -117,7 +119,7 @@ export class FakeAd610 extends EventEmitter {
       `(device-description=$:tftp://${this.host}/$.ddl)`;
     const name = this.props.get(AD610_BY_ID.get('name').addr);
     const uacn = name ? name.subarray(2).toString('ascii') : this.name;
-    return [{ cid: this.id, fctn: 'AD610', uacn, port: this.controlPort }, ...this.portables.values()].map(record).join(',');
+    return [{ cid: this.id, fctn: this.model, uacn, port: this.controlPort }, ...this.portables.values()].map(record).join(',');
   }
 
   advert() {
@@ -142,7 +144,9 @@ export class FakeAd610 extends EventEmitter {
 
   #count() {
     this.setRaw(AD610_BY_ID.get('associated').addr, Buffer.of(this.portables.size));
-    this.setRaw(AD610_BY_ID.get('proxied').addr, Buffer.from([0, this.portables.size]));
+    // the proxied count is the AD610's; an AXT610 has no such property
+    const proxied = AD610_BY_ID.get('proxied').addr;
+    if (this.props.has(proxied)) this.setRaw(proxied, Buffer.from([0, this.portables.size]));
   }
 
   get(addr) {
